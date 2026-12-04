@@ -14,10 +14,10 @@ All six sources are published in the root catalog. **Already installed? In Aidok
 |---|---|---:|
 | Asura Scans [PN] | `en.luc1d-asurascans` | 22 |
 | Weeb Central [PN] | `en.luc1d-weebcentral` | 22 |
-| nhentai [PN] | `multi.luc1d-nhentai` | 28 |
+| nhentai [PN] | `multi.luc1d-nhentai` | 29 |
 | WEBTOON [PN] | `multi.luc1d-webtoon` | 24 |
-| IMHentai [PN] | `multi.luc1d-imhentai` | 33 |
-| HentaiFox [PN] | `multi.luc1d-hentaifox` | 39 |
+| IMHentai [PN] | `multi.luc1d-imhentai` | 34 |
+| HentaiFox [PN] | `multi.luc1d-hentaifox` | 40 |
 
 ## Verification and approval
 
@@ -50,6 +50,6 @@ python rebuild/browser_smoke.py https://luc1ddream.github.io/panelnest/
 
 Native Swift diagnostics exercise pinned Aidoku Codable models, root/legacy JSON URLs, resolved assets and malformed controls on macOS. They are not physical iPhone proof. Report problems using the [PanelNest issue form](https://github.com/LUC1DDREAM/panelnest/issues/new?template=bug-report.yml); never include tokens, cookies or private library data.
 
-NSFW performance (nhentai v28, IMHentai v33, HentaiFox v39): bounded source-instance caches reuse one gallery/reader manifest for up to five minutes. nhentai also caches complete discovery directories for fifteen minutes. Home emits its first feed before optional rankings finish, and independent taxonomy/sidebar requests use rate-limited batches. Explicit detail refreshes remain fresh. Request-count reductions are fixture-verified; device latency has not been measured.
+Gallery-source performance: nhentai v29, IMHentai v34 and HentaiFox v40 fetch one main Home feed in the normal case. Other rankings remain available as links rather than downloading multiple lists on open. The existing five-minute reader-manifest caches and fresh explicit detail requests are retained. The change reduces Home requests, not the size or latency of image downloads.
 
 Standard-source performance: WEBTOON v24 reuses already fetched documents on Home and the CANVAS series screen. Asura Scans v22 delivers its first feed before optional rankings, and Weeb Central v22 reuses a chapter manifest for up to five minutes. These request-path changes are not iPhone timing measurements.

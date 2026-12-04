@@ -4,7 +4,7 @@ fn source_metadata_matches_aidoku_multilingual_filter() {
 	let manifest: serde_json::Value =
 		serde_json::from_str(include_str!("../res/source.json")).unwrap();
 	let languages = manifest["info"]["languages"].as_array().unwrap();
-	assert_eq!(manifest["info"]["version"], 28);
+	assert_eq!(manifest["info"]["version"], 29);
 	assert_eq!(manifest["config"]["supportsAuthorSearch"], true);
 	assert_eq!(manifest["config"]["supportsArtistSearch"], true);
 	assert!(languages.iter().any(|language| language == "multi"));

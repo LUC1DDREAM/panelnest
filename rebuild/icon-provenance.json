@@ -39,8 +39,8 @@
   },
   {
     "id": "multi.luc1d-nhentai",
-    "version": 28,
-    "previous_version": 2,
+    "version": 29,
+    "previous_version": 28,
     "asset_changed": false,
     "provenance": "original vector interpretation by assistant",
     "official_assets": false,
@@ -77,8 +77,8 @@
   },
   {
     "id": "multi.luc1d-imhentai",
-    "version": 33,
-    "previous_version": 3,
+    "version": 34,
+    "previous_version": 33,
     "asset_changed": false,
     "provenance": "original vector interpretation by assistant",
     "official_assets": false,
@@ -96,8 +96,8 @@
   },
   {
     "id": "multi.luc1d-hentaifox",
-    "version": 39,
-    "previous_version": 3,
+    "version": 40,
+    "previous_version": 39,
     "asset_changed": false,
     "provenance": "original vector interpretation by assistant",
     "official_assets": false,

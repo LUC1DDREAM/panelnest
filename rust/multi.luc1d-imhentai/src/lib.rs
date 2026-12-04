@@ -1,15 +1,15 @@
 #![no_std]
 use aidoku::{
 	Chapter, ContentRating, DeepLinkHandler, DeepLinkResult, DynamicFilters, DynamicListings,
-	Filter, FilterValue, HomeComponent, HomeComponentValue, HomeLayout, HomePartialResult,
+	Filter, FilterValue, HomeComponent, HomeComponentValue, HomeLayout,
 	ImageRequestProvider, Manga, MangaPageResult, MangaStatus, MultiSelectFilter, Page,
 	PageContent, PageDescriptionProvider, Result, SortFilter, Source, TextFilter, UpdateStrategy,
 	Viewer,
 	alloc::{String, Vec, string::ToString, vec},
-	imports::std::{current_date, send_partial_result},
+	imports::std::current_date,
 	imports::{
 		html::{Document, Element},
-		net::{Request, RequestError, Response, TimeUnit, set_rate_limit},
+		net::{Request, TimeUnit, set_rate_limit},
 	},
 	prelude::*,
 };
@@ -20,6 +20,9 @@ macro_rules! ensure {
 		}
 	};
 }
+#[path = "../../common/home_links.rs"]
+mod home_links;
+
 const BASE_URL: &str = "https://imhentai.xxx";
 const USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1";
 const IS_IM: bool = true;
@@ -946,104 +949,26 @@ fn listing_component_from_result(id: &str, title: &str, result: MangaPageResult)
 		..Default::default()
 	}
 }
-fn home_layout() -> HomeLayout {
-	HomeLayout {
-		components: vec![
-			HomeComponent {
-				title: Some("Latest".into()),
-				value: HomeComponentValue::Scroller {
-					entries: Vec::new(),
-					listing: Some(aidoku::Listing {
-						id: "latest".into(),
-						name: "Latest".into(),
-						..Default::default()
-					}),
-				},
-				..Default::default()
-			},
-			HomeComponent {
-				title: Some("Popular".into()),
-				value: HomeComponentValue::Scroller {
-					entries: Vec::new(),
-					listing: Some(aidoku::Listing {
-						id: "popular".into(),
-						name: "Popular".into(),
-						..Default::default()
-					}),
-				},
-				..Default::default()
-			},
-			HomeComponent {
-				title: Some("Top Rated".into()),
-				value: HomeComponentValue::Scroller {
-					entries: Vec::new(),
-					listing: Some(aidoku::Listing {
-						id: "top-rated".into(),
-						name: "Top Rated".into(),
-						..Default::default()
-					}),
-				},
-				..Default::default()
-			},
-			HomeComponent {
-				title: Some("Downloaded".into()),
-				value: HomeComponentValue::Scroller {
-					entries: Vec::new(),
-					listing: Some(aidoku::Listing {
-						id: "downloaded".into(),
-						name: "Downloaded".into(),
-						..Default::default()
-					}),
-				},
-				..Default::default()
-			},
-		],
-	}
+fn home_rankings() -> HomeComponent {
+	home_links::listing_links("Rankings", [
+		("popular", "Popular"),
+		("top-rated", "Top Rated"),
+		("downloaded", "Downloaded"),
+	].into_iter().map(|(id, title)| aidoku::Listing {
+		id: id.into(),
+		name: title.into(),
+		..Default::default()
+	}))
 }
-fn update_home_component(home: &mut HomeLayout, component: HomeComponent) {
-	if let HomeComponentValue::Scroller { listing, .. } = &component.value
-		&& let Some(listing) = listing
-		&& let Some(item) = home.components.iter_mut().find(|item| {
-			matches!(&item.value, HomeComponentValue::Scroller { listing: Some(existing), .. } if existing.id == listing.id)
-		})
-	{
-		*item = component;
-	}
-}
+
 impl aidoku::Home for GallerySource {
 	fn get_home(&self) -> Result<HomeLayout> {
-		let mut home = home_layout();
-		send_partial_result(&HomePartialResult::Layout(home.clone()));
-		// Render Latest before waiting for the three optional rankings.
-		let latest_doc = site_request(listing_url("latest", 1)?, &format!("{BASE_URL}/"))?.html()?;
-		let latest = parse_search(&latest_doc);
+		let doc = site_request(listing_url("latest", 1)?, &format!("{BASE_URL}/"))?.html()?;
+		let latest = parse_search(&doc);
 		ensure!(!latest.entries.is_empty(), "Latest unavailable or site layout changed");
-		let component = listing_component_from_result("latest", "Latest", latest);
-		update_home_component(&mut home, component.clone());
-		send_partial_result(&HomePartialResult::Component(component));
-		let requests = ["popular", "top-rated", "downloaded"]
-			.map(|id| site_request(listing_url(id, 1)?, &format!("{BASE_URL}/")))
-			.into_iter().collect::<Result<Vec<_>>>()?;
-		let responses: [core::result::Result<Response, RequestError>; 3] = Request::send_all(requests)
-			.try_into().expect("request count matches optional home feeds");
-		let [popular, top_rated, downloaded] = responses.map(|response| {
-			response.and_then(|response| response.get_html().map(|doc| parse_search(&doc)))
-		});
-
-		for (id, title, result) in [
-			("popular", "Popular", popular),
-			("top-rated", "Top Rated", top_rated),
-			("downloaded", "Downloaded", downloaded),
-		] {
-			if let Ok(result) = result {
-				if !result.entries.is_empty() {
-					let component = listing_component_from_result(id, title, result);
-					update_home_component(&mut home, component.clone());
-					send_partial_result(&HomePartialResult::Component(component));
-				}
-			}
-		}
-		Ok(home)
+		Ok(HomeLayout {
+			components: vec![listing_component_from_result("latest", "Latest", latest), home_rankings()],
+		})
 	}
 }
 impl DynamicFilters for GallerySource {

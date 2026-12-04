@@ -382,23 +382,15 @@ fn homepage_session_cookie_is_forwarded_to_ajax_sidebar() {
 }
 
 #[aidoku_test]
-fn sidebar_rankings_become_browsable_home_scrollers() {
+fn sidebar_listing_parser_preserves_items_and_rejects_empty_response() {
 	let doc = Html::parse_with_url(
 		r#"<div class="item"><a href="/gallery/77/"><img alt="Sample Ranked" src="/cover.png"></a></div>"#,
 		BASE_URL,
-	)
-	.unwrap();
-	for (id, title, _) in SIDEBAR_LISTINGS {
-		let result = parse_sidebar_items(&doc).unwrap();
-		let component = sidebar_home_component(id, title, result);
-		assert_eq!(component.title.as_deref(), Some(title));
-		if let aidoku::HomeComponentValue::Scroller { entries, listing } = component.value {
-			assert_eq!(entries.len(), 1);
-			assert_eq!(listing.unwrap().id, id);
-		} else {
-			panic!("expected browsable ranking scroller");
-		}
-	}
+	).unwrap();
+	let result = parse_sidebar_items(&doc).unwrap();
+	assert_eq!(result.entries.len(), 1);
+	assert_eq!(result.entries[0].title, "Sample Ranked");
+	assert!(!result.has_next_page);
 	assert!(parse_sidebar_items(&Html::parse("<html></html>").unwrap()).is_err());
 }
 
@@ -417,23 +409,16 @@ fn sidebar_home_reuses_only_a_nonempty_homepage_csrf_token() {
 }
 
 #[aidoku_test]
-fn home_sidebar_components_fail_independently_from_latest() {
+fn home_with_rankings_does_not_require_sidebar_session() {
 	let latest = Html::parse_with_url(
 		r#"<div class="thumb"><div class="inner_thumb"><a href="/gallery/42/"></a></div><div class="caption">Latest Sample</div></div>"#,
 		BASE_URL,
-	)
-	.unwrap();
-	let mut home = parse_home(&latest).unwrap();
-	let failed_sidebar = Html::parse("<html></html>").unwrap();
-	if let Ok(result) = parse_sidebar_items(&failed_sidebar) {
-		home.components.push(sidebar_home_component(
-			SIDEBAR_LISTINGS[0].0,
-			SIDEBAR_LISTINGS[0].1,
-			result,
-		));
-	}
+	).unwrap();
+	assert!(sidebar_csrf_token(&latest).is_none());
+	let home = home_with_rankings(&latest).unwrap();
 	assert_eq!(home.components[0].title.as_deref(), Some("Latest"));
-	assert_eq!(home.components.len(), 1);
+	assert!(matches!(&home.components[1].value,
+		aidoku::HomeComponentValue::Links(links) if links.len() == 3));
 }
 
 #[aidoku_test]
@@ -813,7 +798,7 @@ fn manifest_preserves_identity_and_matches_discovery() {
 		serde_json::from_str(include_str!("../res/source.json")).unwrap();
 	assert_eq!(manifest["info"]["contentRating"], 2);
 	assert_eq!(manifest["info"]["languages"][0], "multi");
-	assert_eq!(manifest["info"]["version"], 39);
+	assert_eq!(manifest["info"]["version"], 40);
 	assert_eq!(manifest["config"]["supportsAuthorSearch"], true);
 	assert_eq!(manifest["config"]["supportsArtistSearch"], true);
 	assert!(
@@ -1084,4 +1069,17 @@ fn cached_gallery_manifest_opens_reader_without_another_request() {
 			)
 			.is_err()
 	);
+}
+
+#[aidoku_test]
+fn home_keeps_each_sidebar_ranking_available_on_demand() {
+	let aidoku::HomeComponentValue::Links(links) = home_rankings().value else {
+		panic!("expected ranking links");
+	};
+	assert_eq!(links.len(), SIDEBAR_LISTINGS.len());
+	for (link, (id, title, category)) in links.iter().zip(SIDEBAR_LISTINGS) {
+		assert_eq!(link.title, title);
+		assert!(matches!(&link.value, Some(aidoku::LinkValue::Listing(listing)) if listing.id == id));
+		assert_eq!(sidebar_type(id), Some(category));
+	}
 }

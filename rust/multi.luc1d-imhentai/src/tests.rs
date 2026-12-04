@@ -569,27 +569,13 @@ fn page_descriptions_read_validated_reader_filenames() {
 
 #[aidoku_test]
 fn discovery_home_has_working_latest_listing() {
-	let home = home_layout();
-	assert_eq!(home.components.len(), 4);
-	for (index, (id, title)) in [
-		("latest", "Latest"),
-		("popular", "Popular"),
-		("top-rated", "Top Rated"),
-		("downloaded", "Downloaded"),
-	]
-	.iter()
-	.enumerate()
-	{
-		assert_eq!(home.components[index].title.as_deref(), Some(*title));
-		if let aidoku::HomeComponentValue::Scroller { entries, listing } =
-			&home.components[index].value
-		{
-			assert!(entries.is_empty());
-			let listing = listing.as_ref().unwrap();
-			assert_eq!(listing.id, *id);
-		} else {
-			panic!("expected scroller");
-		}
+	let HomeComponentValue::Links(links) = home_rankings().value else {
+		panic!("expected rankings links");
+	};
+	assert_eq!(links.len(), 3);
+	for (link, id) in links.iter().zip(["popular", "top-rated", "downloaded"]) {
+		assert!(matches!(&link.value, Some(aidoku::LinkValue::Listing(listing)) if listing.id == id));
+		assert!(listing_url(id, 1).is_ok());
 	}
 	assert_eq!(
 		listing_url("latest", 2).unwrap(),
@@ -620,28 +606,11 @@ fn discovery_home_has_working_latest_listing() {
 	.unwrap();
 	let latest = parse_search(&doc);
 	let component = listing_component_from_result("latest", "Latest", latest);
-	let mut home = home_layout();
-	update_home_component(&mut home, component);
-	if let aidoku::HomeComponentValue::Scroller { entries, listing } = &home.components[0].value {
-		assert_eq!(entries.len(), 1);
-		assert_eq!(listing.as_ref().unwrap().id, "latest");
-	} else {
+	let HomeComponentValue::Scroller { entries, listing } = component.value else {
 		panic!("expected latest scroller");
-	}
-	let popular_doc = Html::parse_with_url(
-		r#"<div class="thumb"><div class="inner_thumb"><a href="/gallery/43/"></a></div><div class="caption">Popular</div></div>"#,
-		BASE_URL,
-	)
-	.unwrap();
-	let component = listing_component_from_result("popular", "Popular", parse_search(&popular_doc));
-	update_home_component(&mut home, component);
-	if let aidoku::HomeComponentValue::Scroller { entries, listing } = &home.components[1].value {
-		assert_eq!(entries.len(), 1);
-		assert_eq!(listing.as_ref().unwrap().id, "popular");
-		assert_eq!(entries[0].title, "Popular");
-	} else {
-		panic!("expected popular scroller");
-	}
+	};
+	assert_eq!(entries.len(), 1);
+	assert_eq!(listing.unwrap().id, "latest");
 	assert!(
 		parse_search(&Html::parse("<div class='container'>Access denied</div>").unwrap())
 			.entries
@@ -682,7 +651,7 @@ fn manifest_preserves_identity_and_matches_discovery() {
 		serde_json::from_str(include_str!("../res/source.json")).unwrap();
 	assert_eq!(manifest["info"]["contentRating"], 2);
 	assert_eq!(manifest["info"]["languages"][0], "multi");
-	assert_eq!(manifest["info"]["version"], 33);
+	assert_eq!(manifest["info"]["version"], 34);
 	assert_eq!(manifest["config"]["supportsAuthorSearch"], true);
 	assert_eq!(manifest["config"]["supportsArtistSearch"], true);
 	assert!(

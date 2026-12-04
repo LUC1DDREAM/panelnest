@@ -1,7 +1,7 @@
 #![no_std]
 use aidoku::{
 	Chapter, ContentRating, DeepLinkHandler, DeepLinkResult, DynamicFilters, DynamicListings,
-	Filter, FilterValue, HashMap, HomePartialResult, ImageRequestProvider, Listing, Manga,
+	Filter, FilterValue, HashMap, ImageRequestProvider, Listing, Manga,
 	MangaPageResult, MangaStatus, NotificationHandler, Page, PageContent, PageContext,
 	PageDescriptionProvider, Result, SelectFilter, SortFilter, Source, TextFilter, UpdateStrategy,
 	Viewer, WebLoginHandler,
@@ -9,7 +9,7 @@ use aidoku::{
 	imports::{
 		html::{Document, Element},
 		net::{Request, RequestError, TimeUnit, set_rate_limit},
-		std::{current_date, send_partial_result},
+		std::current_date,
 	},
 	prelude::*,
 };
@@ -22,6 +22,9 @@ macro_rules! ensure {
 		}
 	};
 }
+#[path = "../../common/home_links.rs"]
+mod home_links;
+
 const BASE_URL: &str = "https://hentaifox.com";
 const USER_AGENT: &str = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 Safari/604.1";
 const IS_IM: bool = false;
@@ -977,20 +980,6 @@ fn latest_component(doc: &Document) -> Result<aidoku::HomeComponent> {
 		..Default::default()
 	})
 }
-fn sidebar_home_component(id: &str, title: &str, result: MangaPageResult) -> aidoku::HomeComponent {
-	aidoku::HomeComponent {
-		title: Some(title.into()),
-		value: aidoku::HomeComponentValue::Scroller {
-			entries: result.entries.into_iter().map(Into::into).collect(),
-			listing: Some(Listing {
-				id: id.into(),
-				name: title.into(),
-				..Default::default()
-			}),
-		},
-		..Default::default()
-	}
-}
 fn parse_home(doc: &Document) -> Result<aidoku::HomeLayout> {
 	let components = vec![latest_component(doc)?];
 	let mut components = components;
@@ -1051,30 +1040,25 @@ fn parse_daily_top_rated(doc: &Document) -> Vec<(&'static str, Manga)> {
 	.collect()
 }
 
+fn home_rankings() -> aidoku::HomeComponent {
+	home_links::listing_links("Rankings", SIDEBAR_LISTINGS.iter().map(|&(id, title, _)| Listing {
+		id: id.into(),
+		name: title.into(),
+		..Default::default()
+	}))
+}
+
+fn home_with_rankings(doc: &Document) -> Result<aidoku::HomeLayout> {
+	let mut home = parse_home(doc)?;
+	home.components.push(home_rankings());
+	Ok(home)
+}
+
 impl aidoku::Home for GallerySource {
 	fn get_home(&self) -> Result<aidoku::HomeLayout> {
 		let response = site_get(listing_url("latest", 1)?)?.send()?;
 		ensure!(response.status_code() == 200, "HentaiFox homepage request failed");
-		let cookie = response
-			.get_header("set-cookie")
-			.and_then(|header| php_session_cookie(&header));
-		let homepage = response.get_html()?;
-		let mut home = parse_home(&homepage)?;
-		send_partial_result(&HomePartialResult::Layout(home.clone()));
-		if let (Some(token), Some(cookie)) = (sidebar_csrf_token(&homepage), cookie) {
-			let requests = SIDEBAR_LISTINGS.iter().map(|(_, _, category)| {
-				sidebar_request(category, &token, &cookie)
-			}).collect::<Result<Vec<_>>>()?;
-			for ((id, title, _), response) in SIDEBAR_LISTINGS.iter().zip(Request::send_all(requests)) {
-				if let Ok(response) = response && response.status_code() == 200
-					&& let Ok(doc) = response.get_html() && let Ok(result) = parse_sidebar_items(&doc) {
-					let component = sidebar_home_component(id, title, result);
-					send_partial_result(&HomePartialResult::Component(component.clone()));
-					home.components.push(component);
-				}
-			}
-		}
-		Ok(home)
+		home_with_rankings(&response.get_html()?)
 	}
 }
 impl aidoku::ListingProvider for GallerySource {
