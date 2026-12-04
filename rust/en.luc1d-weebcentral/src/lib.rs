@@ -14,11 +14,13 @@ use aidoku::{
 	imports::{
 		html::{Document, Element},
 		net::{Request, TimeUnit, set_rate_limit},
-		std::send_partial_result,
+		std::{current_date, send_partial_result},
 	},
 	prelude::*,
 };
 
+#[path = "../../common/cache.rs"]
+mod cache;
 mod filter;
 mod helper;
 mod model;
@@ -29,7 +31,10 @@ const BASE_URL: &str = "https://weebcentral.com";
 const REFERER: &str = "https://weebcentral.com/";
 const FETCH_LIMIT: i32 = 32;
 
-struct WeebCentral;
+#[derive(Default)]
+struct WeebCentral {
+	pages: cache::Cache<Vec<cache::CachedPage>>,
+}
 
 fn library_update_strategy(status: MangaStatus) -> UpdateStrategy {
 	if status == MangaStatus::Completed {
@@ -476,7 +481,7 @@ impl Source for WeebCentral {
 		// 1 request per second
 		// note: it may need to be adjusted (https://github.com/keiyoushi/extensions-source/pull/13628)
 		set_rate_limit(1, 1, TimeUnit::Seconds);
-		Self
+		Self::default()
 	}
 
 	fn get_search_manga_list(
@@ -620,11 +625,25 @@ impl Source for WeebCentral {
 	}
 
 	fn get_page_list(&self, _manga: Manga, chapter: Chapter) -> Result<Vec<Page>> {
+		self.load_reader(&chapter.key, current_date(), |url| Ok(Request::get(url)?.html()?))
+	}
+}
+
+impl WeebCentral {
+	fn load_reader(
+		&self,
+		key: &str,
+		now: i64,
+		fetch: impl FnOnce(&str) -> Result<Document>,
+	) -> Result<Vec<Page>> {
 		let url = format!(
 			"{BASE_URL}{}/images?is_prev=False&reading_style=long_strip",
-			chapter.key
+			key
 		);
-		let html = Request::get(url)?.html()?;
+		if let Some(pages) = self.pages.pages(&url, now) {
+			return Ok(pages);
+		}
+		let html = fetch(&url)?;
 		reject_cloudflare(&html)?;
 
 		let pages = parse_reader_pages(&html);
@@ -632,6 +651,7 @@ impl Source for WeebCentral {
 			bail!("Reader returned no valid pages");
 		}
 
+		self.pages.remember_pages(url, now, &pages);
 		Ok(pages)
 	}
 }

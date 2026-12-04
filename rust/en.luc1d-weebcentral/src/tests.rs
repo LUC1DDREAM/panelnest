@@ -68,7 +68,7 @@ fn completed_series_skip_library_refresh_and_other_statuses_keep_refreshing() {
 #[aidoku_test]
 fn dynamic_genre_listings_expose_every_official_genre_with_stable_ids() {
 	use aidoku::DynamicListings;
-	let listings = WeebCentral.get_dynamic_listings().unwrap();
+	let listings = WeebCentral::default().get_dynamic_listings().unwrap();
 	assert_eq!(listings.len(), SEARCH_GENRES.len());
 	assert_eq!(listings[0].id, "genre-action");
 	assert_eq!(listings[0].name, "Action");
@@ -106,11 +106,11 @@ fn reader_pages_keep_order_and_expose_page_descriptions() {
 	assert!(pages.iter().all(|page| page.has_description));
 	let mut pages = pages;
 	assert_eq!(
-		WeebCentral.get_page_description(pages.remove(0)).unwrap(),
+		WeebCentral::default().get_page_description(pages.remove(0)).unwrap(),
 		"Page 1"
 	);
 	assert_eq!(
-		WeebCentral.get_page_description(pages.remove(0)).unwrap(),
+		WeebCentral::default().get_page_description(pages.remove(0)).unwrap(),
 		"Page 2"
 	);
 	let source = include_str!("lib.rs");
@@ -132,11 +132,11 @@ fn current_live_reader_markup_parses_images_and_rejects_empty_or_invalid_results
 	assert_eq!(pages.len(), 2);
 	let mut pages = pages;
 	assert_eq!(
-		WeebCentral.get_page_description(pages.remove(0)).unwrap(),
+		WeebCentral::default().get_page_description(pages.remove(0)).unwrap(),
 		"Page 1"
 	);
 	assert_eq!(
-		WeebCentral.get_page_description(pages.remove(0)).unwrap(),
+		WeebCentral::default().get_page_description(pages.remove(0)).unwrap(),
 		"Page 2"
 	);
 
@@ -170,7 +170,7 @@ fn genre_listing_routes_to_paginated_popular_search() {
 fn unknown_genre_listing_is_rejected_without_network_access() {
 	use aidoku::ListingProvider;
 	assert!(
-		WeebCentral
+		WeebCentral::default()
 			.get_manga_list(
 				Listing {
 					id: "genre-unknown".into(),
@@ -351,7 +351,7 @@ fn official_anime_and_adult_checks_use_matching_site_fields() {
 #[aidoku_test]
 fn advanced_search_filters_are_exposed_to_aidoku() {
 	use aidoku::DynamicFilters;
-	let filters = WeebCentral.get_dynamic_filters().unwrap();
+	let filters = WeebCentral::default().get_dynamic_filters().unwrap();
 	let ids = filters
 		.iter()
 		.map(|filter| filter.id.as_ref())
@@ -442,7 +442,7 @@ fn search_rejects_nonpositive_page_before_request() {
 #[aidoku_test]
 fn image_requests_include_the_site_referer_and_provider_is_registered() {
 	use aidoku::ImageRequestProvider;
-	let request = WeebCentral
+	let request = WeebCentral::default()
 		.get_image_request("https://temp.compsci88.com/page.jpg".into(), None)
 		.unwrap();
 	let _ = request;
@@ -494,4 +494,31 @@ fn deep_links_require_exact_https_host_and_supported_path() {
 			"{url}"
 		);
 	}
+}
+
+#[aidoku_test]
+fn reader_cache_reopens_without_network_but_misses_on_new_chapter_and_expiry() {
+	let source = WeebCentral::default();
+	let chapter = "/chapters/chapter-a";
+	let other = "/chapters/chapter-b";
+	let mut requests = Vec::new();
+	let mut good = |url: &str| {
+		requests.push(String::from(url));
+		Ok(Html::parse_with_url(
+			r#"<section id="chapter-images"><img src="https://scans.lastation.us/manga/Sample/001.png"></section>"#,
+			BASE_URL,
+		)?)
+	};
+	assert!(source.load_reader(chapter, 99, |_| {
+		Ok(Html::parse("<section id='chapter-images'></section>")?)
+	}).is_err());
+	assert_eq!(source.load_reader(chapter, 100, &mut good).unwrap().len(), 1);
+	let pages = source.load_reader(chapter, 399, &mut good).unwrap();
+	assert_eq!(pages.len(), 1);
+	assert!(pages[0].has_description);
+	source.load_reader(chapter, 400, &mut good).unwrap();
+	source.load_reader(other, 401, good).unwrap();
+	assert_eq!(requests.len(), 3);
+	assert_eq!(requests[0], requests[1]);
+	assert!(requests[2].contains("/chapters/chapter-b/images?"));
 }

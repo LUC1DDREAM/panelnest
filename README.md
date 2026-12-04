@@ -10,12 +10,12 @@ Manual URL: `https://luc1ddream.github.io/panelnest/index.min.json`. Requires Ai
 
 All six sources are published in the root catalog. **Already installed? In Aidoku’s Browse tab, pull down to refresh the source list. Then install each entry shown in the Updates section.** Refreshing the list makes updates available; it does not replace locally installed source packages. The canonical and old `my-aidoku-sources` `/experimental/index.json` and `/experimental/index.min.json` subscriptions remain maintained aliases. IDs and installed version asset URLs are unchanged. The legacy directory name is a compatibility path, not a publication classification. The compatibility mirror runs every six hours and supports immediate manual dispatch.
 - Discovery menu reads the genre and sort links from the selected locale current page, falling back to bundled defaults if fetching or parsing fails. Filters and home links then track WEBTOON catalog changes. Named listings cover each known genre in all three official sort orders and keep existing IDs.
-| Display name | Stable ID | Version |
+| Display name | Stable ID | Source version in this checkout |
 |---|---|---:|
-| Asura Scans [PN] | `en.luc1d-asurascans` | 21 |
-| Weeb Central [PN] | `en.luc1d-weebcentral` | 21 |
+| Asura Scans [PN] | `en.luc1d-asurascans` | 22 |
+| Weeb Central [PN] | `en.luc1d-weebcentral` | 22 |
 | nhentai [PN] | `multi.luc1d-nhentai` | 28 |
-| WEBTOON [PN] | `multi.luc1d-webtoon` | 23 |
+| WEBTOON [PN] | `multi.luc1d-webtoon` | 24 |
 | IMHentai [PN] | `multi.luc1d-imhentai` | 33 |
 | HentaiFox [PN] | `multi.luc1d-hentaifox` | 39 |
 
@@ -51,3 +51,5 @@ python rebuild/browser_smoke.py https://luc1ddream.github.io/panelnest/
 Native Swift diagnostics exercise pinned Aidoku Codable models, root/legacy JSON URLs, resolved assets and malformed controls on macOS. They are not physical iPhone proof. Report problems using the [PanelNest issue form](https://github.com/LUC1DDREAM/panelnest/issues/new?template=bug-report.yml); never include tokens, cookies or private library data.
 
 NSFW performance (nhentai v28, IMHentai v33, HentaiFox v39): bounded source-instance caches reuse one gallery/reader manifest for up to five minutes. nhentai also caches complete discovery directories for fifteen minutes. Home emits its first feed before optional rankings finish, and independent taxonomy/sidebar requests use rate-limited batches. Explicit detail refreshes remain fresh. Request-count reductions are fixture-verified; device latency has not been measured.
+
+Standard-source performance: WEBTOON v24 reuses already fetched documents on Home and the CANVAS series screen. Asura Scans v22 delivers its first feed before optional rankings, and Weeb Central v22 reuses a chapter manifest for up to five minutes. These request-path changes are not iPhone timing measurements.

@@ -1,9 +1,9 @@
 [
   {
     "id": "en.luc1d-asurascans",
-    "version": 21,
-    "previous_version": 2,
-    "asset_changed": true,
+    "version": 22,
+    "previous_version": 21,
+    "asset_changed": false,
     "provenance": "original vector interpretation by assistant",
     "official_assets": false,
     "method": "Hand-authored SVG, resvg-py rasterization, Pillow opaque RGB export; no generative image service output.",
@@ -20,8 +20,8 @@
   },
   {
     "id": "en.luc1d-weebcentral",
-    "version": 21,
-    "previous_version": 12,
+    "version": 22,
+    "previous_version": 21,
     "asset_changed": false,
     "provenance": "original vector interpretation by assistant",
     "official_assets": false,
@@ -58,8 +58,8 @@
   },
   {
     "id": "multi.luc1d-webtoon",
-    "version": 23,
-    "previous_version": 20,
+    "version": 24,
+    "previous_version": 23,
     "asset_changed": false,
     "provenance": "original vector interpretation by assistant",
     "official_assets": false,

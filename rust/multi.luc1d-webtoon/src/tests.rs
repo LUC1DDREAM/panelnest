@@ -710,3 +710,42 @@ fn live_public_end_to_end() {
 	let browse = source.get_search_manga_list(None, 1, vec![]).unwrap();
 	assert!(!browse.entries.is_empty());
 }
+
+#[aidoku_test]
+fn home_uses_three_requests_even_if_popularity_fails() {
+	let mut paths = Vec::new();
+	let layout = load_home("en", |path| {
+		paths.push(String::from(path));
+		if path.ends_with("MANA") {
+			return Err(error!("Fixture: popularity unavailable"));
+		}
+		Ok(Html::parse(include_str!("../tests/fixtures/discovery.html"))?)
+	}).unwrap();
+	assert_eq!(paths, [
+		"/en/genres/drama?sortOrder=MANA",
+		"/en/genres/drama?sortOrder=LIKEIT",
+		"/en/genres/drama?sortOrder=UPDATE",
+	]);
+	assert_eq!(layout.components.len(), 4);
+	assert!(matches!(&layout.components[3].value,
+		HomeComponentValue::Links(links) if !links.is_empty()));
+}
+
+#[aidoku_test]
+fn canvas_chapters_reuse_details_html_and_fetch_only_later_pages() {
+	let path = "/en/canvas/barcoded/list?title_no=803012";
+	let fixture = include_str!("../tests/fixtures/canvas-episodes.html");
+	let mut first = Some(Html::parse(fixture).unwrap());
+	let mut requests = Vec::new();
+	let mut fetch = |url: &str| {
+		requests.push(String::from(url));
+		Ok(Html::parse(fixture)?)
+	};
+	let one = canvas_page_html(path, 1, &mut first, &mut fetch).unwrap();
+	assert_eq!(parse_canvas_episodes(&one, 1, "en").unwrap().0.len(), 2);
+	assert!(first.is_none());
+	canvas_page_html(path, 2, &mut first, &mut fetch).unwrap();
+	// A chapters-only refresh still requests page 1.
+	canvas_page_html(path, 1, &mut first, fetch).unwrap();
+	assert_eq!(requests, [format!("{path}&page=2"), String::from(path)]);
+}

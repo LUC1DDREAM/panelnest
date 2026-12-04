@@ -2,7 +2,7 @@
 use aidoku::{
 	Chapter, CheckFilter, ContentRating, DeepLinkHandler, DeepLinkResult, DynamicFilters,
 	DynamicListings, Filter, FilterValue, HashMap, Home, HomeComponent, HomeComponentValue,
-	HomeLayout, ImageRequestProvider, Link, Listing, ListingProvider, Manga, MangaPageResult,
+	HomeLayout, HomePartialResult, ImageRequestProvider, Link, Listing, ListingProvider, Manga, MangaPageResult,
 	MangaStatus, MangaWithChapter, MigrationHandler, MultiSelectFilter, NotificationHandler, Page,
 	PageContent, PageContext, PageDescriptionProvider, RangeFilter, Result, Source, TextFilter,
 	UpdateStrategy, Viewer, WebLoginHandler,
@@ -11,6 +11,7 @@ use aidoku::{
 	imports::{
 		defaults::defaults_get,
 		net::{Request, TimeUnit, set_rate_limit},
+		std::send_partial_result,
 	},
 	prelude::*,
 };
@@ -587,33 +588,92 @@ impl Home for AsuraScans {
 			}
 		}
 
-		for (id, title) in [
-			("popular-today", "Popular Today"),
-			("popular-week", "Popular This Week"),
-			("popular-month", "Popular This Month"),
-			("popular-all", "Popular All Time"),
-		] {
-			let listing = Listing {
-				id: id.into(),
-				name: title.into(),
-				..Default::default()
-			};
-			// A failed period must never be replaced with another period's ranking.
-			if let Ok(result) = self.get_manga_list(listing.clone(), 1) {
-				if !result.entries.is_empty() {
-					components.push(HomeComponent {
-						title: Some(title.into()),
-						subtitle: None,
-						value: HomeComponentValue::Scroller {
-							entries: result.entries.into_iter().map(Into::into).collect(),
-							listing: Some(listing),
-						},
-					});
+		// The initial site feed should not wait for optional ranking endpoints.
+		if !components.is_empty() {
+			send_partial_result(&HomePartialResult::Layout(HomeLayout {
+				components: components.clone(),
+			}));
+		}
+		append_home_rankings(&mut components, |urls| {
+			let (slots, requests): (Vec<_>, Vec<_>) = urls
+				.iter()
+				.enumerate()
+				.filter_map(|(slot, url)| Some((slot, Request::get(url).ok()?)))
+				.unzip();
+			let mut payloads = (0..urls.len()).map(|_| None).collect::<Vec<_>>();
+			if !requests.is_empty() {
+				for (slot, response) in slots.into_iter().zip(Request::send_all(requests)) {
+					payloads[slot] = response.ok().and_then(|response| response.get_string().ok());
 				}
 			}
-		}
+			payloads
+		});
 		Ok(HomeLayout { components })
 	}
+}
+
+fn append_home_rankings(
+	components: &mut Vec<HomeComponent>,
+	mut fetch: impl FnMut(&[String]) -> Vec<Option<String>>,
+) {
+	let rankings = [
+		("popular-today", "Popular Today"),
+		("popular-week", "Popular This Week"),
+		("popular-month", "Popular This Month"),
+		("popular-all", "Popular All Time"),
+	];
+	// Keep batches bounded and preserve each period's response slot.
+	for batch in rankings.chunks(2) {
+		let (metadata, urls): (Vec<_>, Vec<_>) = batch
+			.iter()
+			.filter_map(|&(id, title)| {
+				let path = discovery::popularity_path(id)?;
+				Some(((id, title), format!("{API_URL}{path}")))
+			})
+			.unzip();
+		for ((id, title), json) in metadata.into_iter().zip(fetch(&urls)) {
+			let Some(json) = json else { continue };
+			let Ok(result) = discovery::parse_popularity(&json) else { continue };
+			if result.entries.is_empty() {
+				continue;
+			}
+			components.push(HomeComponent {
+				title: Some(title.into()),
+				subtitle: None,
+				value: HomeComponentValue::Scroller {
+					entries: result.entries.into_iter().map(Into::into).collect(),
+					listing: Some(Listing {
+						id: id.into(),
+						name: title.into(),
+						..Default::default()
+					}),
+				},
+			});
+		}
+	}
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn home_batches_popularity_without_mislabeling_failed_periods() {
+	let mut components = Vec::new();
+	let mut calls = Vec::new();
+	append_home_rankings(&mut components, |urls| {
+		calls.push(urls.to_vec());
+		urls.iter().map(|url| {
+			if url.contains("/week?") {
+				None
+			} else {
+				Some(include_str!("../fixtures/popular-day.json").into())
+			}
+		}).collect()
+	});
+	assert_eq!(calls.len(), 2);
+	assert!(calls.iter().all(|batch| batch.len() == 2));
+	assert_eq!(
+		components.iter().filter_map(|c| c.title.as_deref()).collect::<Vec<_>>(),
+		["Popular Today", "Popular This Month", "Popular All Time"]
+	);
 }
 
 impl DeepLinkHandler for AsuraScans {

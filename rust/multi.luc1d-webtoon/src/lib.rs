@@ -5,7 +5,7 @@ use aidoku::{
 	ImageRequestProvider, Listing, ListingKind, Manga, MangaPageResult, MangaStatus, Page,
 	PageContent, PageContext, PageDescriptionProvider, Result, SelectFilter, SortFilter,
 	SortFilterDefault, Source, UpdateStrategy, Viewer,
-	alloc::{String, Vec, borrow::Cow, string::ToString, vec},
+	alloc::{String, Vec, borrow::Cow, collections::BTreeSet, string::ToString, vec},
 	imports::{
 		defaults::defaults_get,
 		html::{Document, Element},
@@ -202,18 +202,20 @@ fn discovery_options(language: &str) -> (Vec<(String, String)>, Vec<(String, Str
 		.and_then(|request| Ok(request.html()?))
 		.ok()
 		.and_then(|html| parse_discovery_options(language, &html));
-	parsed.unwrap_or_else(|| {
-		(
-			GENRES
-				.iter()
-				.map(|(slug, label)| ((*slug).into(), (*label).into()))
-				.collect(),
-			SORTS
-				.iter()
-				.map(|(sort, label)| ((*sort).into(), (*label).into()))
-				.collect(),
-		)
-	})
+	parsed.unwrap_or_else(bundled_discovery_options)
+}
+
+fn bundled_discovery_options() -> (Vec<(String, String)>, Vec<(String, String)>) {
+	(
+		GENRES
+			.iter()
+			.map(|(slug, label)| ((*slug).into(), (*label).into()))
+			.collect(),
+		SORTS
+			.iter()
+			.map(|(sort, label)| ((*sort).into(), (*label).into()))
+			.collect(),
+	)
 }
 
 fn dynamic_genre_listings(
@@ -619,30 +621,34 @@ impl Source for Webtoon {
 		needs_chapters: bool,
 	) -> Result<Manga> {
 		let path = official_path(&manga.key).ok_or_else(|| error!("Invalid WEBTOON key"))?;
+		let canvas = path.contains("/canvas/");
+		let mut first_canvas_page = None;
 		if needs_details {
-			manga = parse_details(manga, &request(&path)?.html()?)?;
+			let html = request(&path)?.html()?;
+			manga = parse_details(manga, &html)?;
+			if needs_chapters {
+				send_partial_result(&manga);
+				if canvas {
+					first_canvas_page = Some(html);
+				}
+			}
 		}
 		if needs_chapters {
 			let id = parameter(&path, "title_no").ok_or_else(|| error!("Missing title number"))?;
-			let kind = if path.contains("/canvas/") {
-				"canvas"
-			} else {
-				"webtoon"
-			};
 			let mut chapters: Vec<Chapter> = Vec::new();
-			if kind == "canvas" {
+			let mut seen = BTreeSet::new();
+			let language = selected_language_code();
+			if canvas {
 				// The public CANVAS HTML remains available when its episodes API returns HTTP 500.
 				for batch in 0..100u32 {
-					let mut page_path = path.clone();
-					if batch > 0 {
-						page_path.push_str(&format!("&page={}", batch + 1));
-					}
-					let html = request(&page_path)?.html()?;
-					let (entries, has_next) =
-						parse_canvas_episodes(&html, batch + 1, selected_language_code())?;
+					let page = batch + 1;
+					let html = canvas_page_html(&path, page, &mut first_canvas_page, |path| {
+						Ok(request(path)?.html()?)
+					})?;
+					let (entries, has_next) = parse_canvas_episodes(&html, page, language)?;
 					let previous_len = chapters.len();
 					for chapter in entries {
-						if !chapters.iter().any(|current| current.key == chapter.key) {
+						if seen.insert(chapter.key.clone()) {
 							chapters.push(chapter);
 						}
 					}
@@ -660,12 +666,12 @@ impl Source for Webtoon {
 				let mut cursor = 0;
 				for batch in 0..100 {
 					let value: Value = request(&format!(
-						"/api/v1/{kind}/{id}/episodes?pageSize=100&cursor={cursor}"
+						"/api/v1/webtoon/{id}/episodes?pageSize=100&cursor={cursor}"
 					))?
 					.json_owned()?;
-					let (entries, next) = parse_episodes(value, selected_language_code())?;
+					let (entries, next) = parse_episodes(value, language)?;
 					for chapter in entries {
-						if !chapters.iter().any(|current| current.key == chapter.key) {
+						if seen.insert(chapter.key.clone()) {
 							chapters.push(chapter);
 						}
 					}
@@ -832,41 +838,53 @@ impl aidoku::ListingProvider for Webtoon {
 		Ok(result)
 	}
 }
-impl aidoku::Home for Webtoon {
-	fn get_home(&self) -> Result<aidoku::HomeLayout> {
-		use aidoku::ListingProvider;
-		let language = selected_language();
-		let sections = [
-			("genre-sort-dramaMANA", "Drama: By Popularity"),
-			("genre-sort-dramaLIKEIT", "Drama: By Likes"),
-			("genre-sort-dramaUPDATE", "Drama: By Date"),
-		];
-		let mut layout = empty_home_layout();
-		send_partial_result(&HomePartialResult::Layout(layout.clone()));
-
-		for (id, title) in sections {
-			let Ok(result) = self.get_manga_list(
-				aidoku::Listing {
-					id: id.into(),
-					..Default::default()
-				},
-				1,
-			) else {
-				continue;
-			};
-			let component = discovery_component(id, title, result.entries);
-			send_partial_result(&HomePartialResult::Component(component.clone()));
-			if let Some(existing) = layout
-				.components
-				.iter_mut()
-				.find(|existing| existing.title == component.title)
-			{
-				*existing = component;
-			}
+fn canvas_page_html(
+	path: &str,
+	page: u32,
+	first: &mut Option<Document>,
+	fetch: impl FnOnce(&str) -> Result<Document>,
+) -> Result<Document> {
+	if page == 1 {
+		match first.take() {
+			Some(html) => Ok(html),
+			None => fetch(path),
 		}
+	} else {
+		fetch(&format!("{path}&page={page}"))
+	}
+}
 
-		let (genres, _sorts) = discovery_options(language);
-		let component = browse_genres_component(&genres);
+impl aidoku::Home for Webtoon {
+	fn get_home(&self) -> Result<HomeLayout> {
+		load_home(selected_language(), |path| Ok(request(path)?.html()?))
+	}
+}
+
+fn load_home(language: &str, mut fetch: impl FnMut(&str) -> Result<Document>) -> Result<HomeLayout> {
+	let sections = [
+		("genre-sort-dramaMANA", "Drama: By Popularity"),
+		("genre-sort-dramaLIKEIT", "Drama: By Likes"),
+		("genre-sort-dramaUPDATE", "Drama: By Date"),
+	];
+	let mut layout = empty_home_layout();
+	send_partial_result(&HomePartialResult::Layout(layout.clone()));
+
+	let mut options = None;
+	for (id, title) in sections {
+		let Some(path) = discovery_path_for_language(id, language) else {
+			continue;
+		};
+		let Ok(html) = fetch(&path) else {
+			continue;
+		};
+		if options.is_none() {
+			options = parse_discovery_options(language, &html);
+		}
+		let entries = parse_search(&html).entries;
+		if entries.is_empty() {
+			continue;
+		}
+		let component = discovery_component(id, title, entries);
 		send_partial_result(&HomePartialResult::Component(component.clone()));
 		if let Some(existing) = layout
 			.components
@@ -875,9 +893,21 @@ impl aidoku::Home for Webtoon {
 		{
 			*existing = component;
 		}
-		Ok(layout)
 	}
+
+	let (genres, _sorts) = options.unwrap_or_else(bundled_discovery_options);
+	let component = browse_genres_component(&genres);
+	send_partial_result(&HomePartialResult::Component(component.clone()));
+	if let Some(existing) = layout
+		.components
+		.iter_mut()
+		.find(|existing| existing.title == component.title)
+	{
+		*existing = component;
+	}
+	Ok(layout)
 }
+
 fn filtered_discovery_path(filters: &[FilterValue]) -> Result<String> {
 	filtered_discovery_path_for_language(filters, selected_language())
 }
