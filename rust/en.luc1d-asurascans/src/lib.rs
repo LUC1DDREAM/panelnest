@@ -58,8 +58,8 @@ fn outcome(code: i32, header: Option<&str>, title: Option<&str>) -> &'static str
 }
 
 fn api_json<T: serde::de::DeserializeOwned>(req: Request, stage: &'static str) -> Result<T> {
-	aidoku::println!("[Asura25] api/{stage} start");
-	let response = req.send().inspect_err(|_| aidoku::println!("[Asura25] api/{stage} transport_error"))?;
+	aidoku::println!("[Asura26] api/{stage} start");
+	let response = req.send().inspect_err(|_| aidoku::println!("[Asura26] api/{stage} transport_error"))?;
 	let code = response.status_code();
 	let header = response.get_header("cf-mitigated");
 	let html = response.get_header("Content-Type").is_some_and(|s| s.to_ascii_lowercase().contains("text/html"));
@@ -68,7 +68,7 @@ fn api_json<T: serde::de::DeserializeOwned>(req: Request, stage: &'static str) -
 	} else { None };
 	let result = outcome(code, header.as_deref(), title.as_deref());
 	let data = response.get_json_owned::<T>();
-	aidoku::println!("[Asura25] api/{stage} http={code} result={result} decoded={}", data.is_ok());
+	aidoku::println!("[Asura26] api/{stage} http={code} result={result} decoded={}", data.is_ok());
 	data
 }
 
@@ -78,7 +78,7 @@ fn checked_html(response: &aidoku::imports::net::Response, stage: &'static str, 
 	let html = response.get_html();
 	let title = html.as_ref().ok().and_then(|doc| doc.select_first("title")).and_then(|el| el.text());
 	let result = outcome(code, header.as_deref(), title.as_deref());
-	aidoku::println!("[Asura25] web/{stage} http={code} result={result} session={session} parsed={}", html.is_ok());
+	aidoku::println!("[Asura26] web/{stage} http={code} result={result} session={session} parsed={}", html.is_ok());
 	if let Some(message) = access_error(code, header.as_deref(), title.as_deref()) {
 		return Err(aidoku::imports::error::AidokuError::Message(message.into()));
 	}
@@ -263,11 +263,164 @@ impl Source for AsuraScans {
 		})
 	}
 
-	fn get_manga_update(
+	fn get_manga_update(&self, manga: Manga, needs_details: bool, needs_chapters: bool) -> Result<Manga> {
+		self.load_manga(manga, needs_details, needs_chapters, &mut ChapterAccess::default())
+	}
+
+	fn get_page_list(&self, manga: Manga, chapter: Chapter) -> Result<Vec<Page>> {
+		aidoku::println!("[Asura26] reader start");
+		// Recheck the source before either reader endpoint: cached Chapter.locked
+		// may be stale, and elapsed timers alone never grant premium access.
+		let mut series = manga.clone();
+		if let Some(slug) = chapter.url.as_deref()
+			.and_then(|url| url.strip_prefix("https://asurascans.com/comics/"))
+			.and_then(|path| path.split_once("/chapter/").map(|(slug, _)| slug))
+			.filter(|slug| slug.rsplit_once('-').is_some_and(|(base, suffix)| {
+				base == manga.key.as_str() && suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+			}))
+		{
+			series.key = slug.into();
+		}
+		let has_suffix = series.key != manga.key;
+		let mut access = ChapterAccess { target: Some(&chapter.key), ..Default::default() };
+		let current = match self.load_manga(series, false, true, &mut access) {
+			Err(aidoku::imports::error::AidokuError::Message(message))
+				if matches!(message.as_str(), CHALLENGE | DENIED | LIMITED) =>
+					return Err(aidoku::imports::error::AidokuError::Message(message)),
+			Err(_) if has_suffix => self.load_manga(manga.clone(), false, true, &mut access)?,
+			result => result?,
+		};
+		let row = current.chapters.as_ref().and_then(|rows| rows.iter().find(|row| row.key == chapter.key));
+		let availability = match row {
+			None => "missing",
+			Some(ch) if ch.locked => "locked",
+			_ => "readable",
+		};
+		aidoku::println!("[Asura26] reader availability={availability}");
+		chapters::require_readable(row)?;
+		let account = access.account.as_ref();
+		let mode = if account.is_some() { "subscriber" } else { "guest" };
+		aidoku::println!("[Asura26] api/reader mode={mode}");
+		let api_url = format!("{API_URL}/series/{}/chapters/{}", manga.key, chapter.key);
+		let mut api_req = Request::get(api_url)?;
+		if let Some(status) = account {
+			api_req.set_header("Authorization", &format!("Bearer {}", status.access_token));
+			api_req.set_header("Cookie", &format!(
+				"access_token={}; refresh_token={}", status.access_token, status.refresh_token
+			));
+		}
+		if let Ok(json) = api_json::<serde_json::Value>(api_req, "reader")
+			&& let Some(pages) = api_pages(&json)
+		{
+			aidoku::println!("[Asura26] api/reader pages=ready");
+			return Ok(pages);
+		}
+		aidoku::println!("[Asura26] api/reader unusable fallback=web/reader");
+		let url = row.and_then(|row| row.url.as_deref()).ok_or_else(|| error!("Missing chapter URL"))?;
+		let html = site_html(url, account, "reader")?;
+		let pages = html.select("astro-island[props*=pages]")
+			.and_then(|mut elements| elements.find_map(|el| reader_pages(&el.attr("props")?)));
+		aidoku::println!("[Asura26] web/reader pages={}", if pages.is_some() { "ready" } else { "unusable" });
+		pages.ok_or_else(|| error!("Asura reader page did not contain usable page data"))
+	}
+}
+
+// A reader checks only its requested chapter. A library update checks the entire list.
+#[derive(Default)]
+struct ChapterAccess<'a> {
+	target: Option<&'a str>,
+	subscribed: Option<bool>,
+	account: Option<LoginStatus>,
+}
+
+impl ChapterAccess<'_> {
+	fn parse(&mut self, row: &serde_json::Value, slug: &str, now: i64) -> Option<Chapter> {
+		let guest = chapters::chapter_from_astro(row, slug, false, now)?;
+		if !guest.locked || self.target.is_some_and(|key| key != guest.key) {
+			return Some(guest);
+		}
+		// Refresh at most once, and only if a restricted row needs an entitlement check.
+		if self.subscribed.is_none() {
+			self.subscribed = Some(if self.target.is_some() {
+				self.account = auth::get_login_status().ok().filter(|s| s.is_subscribed);
+				self.account.is_some()
+			} else {
+				auth::is_subscribed()
+			});
+		}
+		if self.subscribed == Some(true) {
+			chapters::chapter_from_astro(row, slug, true, now)
+		} else {
+			Some(guest)
+		}
+	}
+}
+
+fn api_pages(json: &serde_json::Value) -> Option<Vec<Page>> {
+	let rows = json["data"]["chapter"]["pages"].as_array()?;
+	if rows.is_empty() { return None; }
+	rows.iter().enumerate().map(|(i, obj)| {
+		let url = obj.as_str().or_else(|| obj["url"].as_str()).or_else(|| obj["url"][1].as_str())?;
+		is_trusted_image_url(url).then(|| numbered_reader_page(url.into(), i + 1))
+	}).collect()
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn free_target_does_not_refresh_even_with_paid_neighbours() {
+	let mut access = ChapterAccess { target: Some("1"), ..Default::default() };
+	let paid = serde_json::json!([0, {"number":[0,2],"is_premium":[0,true],"published_at":[0,null]}]);
+	let free = serde_json::json!([0, {"number":[0,1],"is_premium":[0,false],"published_at":[0,null]}]);
+	assert!(access.parse(&paid, "example", 0).unwrap().locked);
+	let chapter = access.parse(&free, "example", 0).unwrap();
+	assert!(chapters::require_readable(Some(&chapter)).is_ok());
+	assert!(access.subscribed.is_none() && access.account.is_none());
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn guest_cannot_open_restricted_or_unknown_chapters() {
+	let mut access = ChapterAccess { target: Some("1"), subscribed: Some(false), account: None };
+	for flag in [serde_json::json!(true), serde_json::Value::Null] {
+		let row = serde_json::json!([0, {"number":[0,1],"is_premium":[0,flag],"published_at":[0,null]}]);
+		let chapter = access.parse(&row, "example", 0).unwrap();
+		assert!(chapters::require_readable(Some(&chapter)).is_err());
+	}
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn guest_api_pages_keep_sequence_and_labels() {
+	let json = serde_json::json!({"data":{"chapter":{"pages":[
+		"https://cdn.asurascans.com/a", {"url":"https://cdn.asurascans.com/b"},
+		{"url":[0,"https://cdn.asurascans.com/c"]}
+	]}}});
+	let pages = api_pages(&json).unwrap();
+	assert_eq!(pages.len(), 3);
+	for (i, page) in pages.into_iter().enumerate() {
+		let PageContent::Url(url, Some(context)) = page.content else { panic!() };
+		assert_eq!(url, format!("https://cdn.asurascans.com/{}", ["a","b","c"][i]));
+		assert_eq!(context.get("page_number"), Some(&(i + 1).to_string()));
+	}
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn invalid_guest_response_never_returns_partial_pages() {
+	assert!(api_pages(&serde_json::json!({"data":{"chapter":{"pages":[]}}})).is_none());
+	assert!(api_pages(&serde_json::json!({"data":{"chapter":{"pages":[
+		"https://cdn.asurascans.com/a", {"url":"https://example.org/b"}
+	]}}})).is_none());
+	assert!(api_pages(&serde_json::json!({"error":"unauthorized"})).is_none());
+}
+
+impl AsuraScans {
+	fn load_manga(
 		&self,
 		mut manga: Manga,
 		needs_details: bool,
 		needs_chapters: bool,
+		access: &mut ChapterAccess,
 	) -> Result<Manga> {
 		let url = helpers::get_manga_url(&manga.key);
 		let mut api_chapters_loaded = false;
@@ -276,7 +429,6 @@ impl Source for AsuraScans {
 			if let Ok(payload) = api_json::<serde_json::Value>(Request::get(endpoint)?, "chapters")
 				&& let Some(rows) = payload["data"].as_array()
 			{
-				let subscribed = auth::is_subscribed();
 				let now = aidoku::imports::std::current_date();
 				let show_locked = defaults_get::<bool>("showLocked").unwrap_or(true);
 				let chapters: Vec<_> = rows.iter().filter_map(|row| {
@@ -285,7 +437,7 @@ impl Source for AsuraScans {
 						"published_at": [0, row["published_at"]], "is_premium": [0, row["is_premium"]],
 						"early_access_until": [0, row["early_access_until"]]
 					}]);
-					chapters::chapter_from_astro(&wrapped, &manga.key, subscribed, now)
+					access.parse(&wrapped, &manga.key, now)
 				}).collect();
 				if chapters.len() == rows.len() {
 					manga.chapters = Some(chapters.into_iter().filter(|ch| show_locked || !ch.locked)
@@ -296,7 +448,7 @@ impl Source for AsuraScans {
 			}
 		}
 		if needs_chapters && !api_chapters_loaded {
-			aidoku::println!("[Asura25] api/chapters unusable fallback=web/series");
+			aidoku::println!("[Asura26] api/chapters unusable fallback=web/series");
 		}
 		let html = match site_html(&url, None, "series") {
 			Err(_) if api_chapters_loaded => return Ok(manga),
@@ -380,15 +532,13 @@ impl Source for AsuraScans {
 				.ok_or_else(|| error!("Missing chapters"))?;
 
 			let skip_locked = !defaults_get::<bool>("showLocked").unwrap_or(true);
-			// Do not grant premium access from an expired cached subscription.
-			let is_subscribed = auth::is_subscribed();
 
 			let now = aidoku::imports::std::current_date();
 			manga.chapters = Some(
 				chapters_arr
 					.iter()
 					.filter_map(|row| {
-						chapters::chapter_from_astro(row, public_slug, is_subscribed, now)
+						access.parse(row, public_slug, now)
 					})
 					.filter(|chapter| !skip_locked || !chapter.locked)
 					.map(|chapter| chapters::with_series_thumbnail(chapter, &manga.cover))
@@ -398,79 +548,6 @@ impl Source for AsuraScans {
 		manga.update_strategy = library_update_strategy(manga.status);
 
 		Ok(manga)
-	}
-
-	fn get_page_list(&self, manga: Manga, chapter: Chapter) -> Result<Vec<Page>> {
-		aidoku::println!("[Asura25] reader start");
-		// Recheck the source before either reader endpoint: cached Chapter.locked
-		// may be stale, and elapsed timers alone never grant premium access.
-		let mut series = manga.clone();
-		if let Some(slug) = chapter.url.as_deref()
-			.and_then(|url| url.strip_prefix("https://asurascans.com/comics/"))
-			.and_then(|path| path.split_once("/chapter/").map(|(slug, _)| slug))
-			.filter(|slug| slug.rsplit_once('-').is_some_and(|(base, suffix)| {
-				base == manga.key.as_str() && suffix.len() == 8 && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
-			}))
-		{
-			series.key = slug.into();
-		}
-		let has_suffix = series.key != manga.key;
-		let current = match self.get_manga_update(series, false, true) {
-			Err(aidoku::imports::error::AidokuError::Message(message))
-				if matches!(message.as_str(), CHALLENGE | DENIED | LIMITED) =>
-					return Err(aidoku::imports::error::AidokuError::Message(message)),
-			Err(_) if has_suffix => self.get_manga_update(manga.clone(), false, true)?,
-			result => result?,
-		};
-		let row = current.chapters.as_ref().and_then(|rows| rows.iter().find(|row| row.key == chapter.key));
-		let availability = match row {
-			None => "missing",
-			Some(ch) if ch.locked => "locked",
-			_ => "readable",
-		};
-		aidoku::println!("[Asura25] reader availability={availability}");
-		chapters::require_readable(row)?;
-		if let Ok(status) = auth::get_login_status() {
-			let api_url = format!("{API_URL}/series/{}/chapters/{}", manga.key, chapter.key);
-			let mut api_req = Request::get(api_url)?;
-				api_req.set_header("Authorization", &format!("Bearer {}", status.access_token));
-				api_req.set_header(
-					"Cookie",
-					&format!(
-						"access_token={}; refresh_token={}",
-						status.access_token, status.refresh_token
-					),
-				);
-			if let Ok(json) = api_json::<serde_json::Value>(api_req, "reader")
-				&& let Some(page_arr) = json["data"]["chapter"]["pages"].as_array()
-			{
-				let mut pages = Vec::new();
-				for obj in page_arr {
-					let Some(url) = obj
-						.as_str()
-						.or_else(|| obj["url"].as_str())
-						.or_else(|| obj["url"][1].as_str())
-					else {
-						continue;
-					};
-					pages.push(numbered_reader_page(url.into(), pages.len() + 1));
-				}
-				if !pages.is_empty() {
-					aidoku::println!("[Asura25] api/reader pages=ready");
-					return Ok(pages);
-				}
-			}
-			aidoku::println!("[Asura25] api/reader unusable fallback=web/reader");
-		} else {
-			aidoku::println!("[Asura25] api/reader skipped=no_active_login");
-		}
-
-		let url = row.and_then(|row| row.url.as_deref()).ok_or_else(|| error!("Missing chapter URL"))?;
-		let html = site_html(url, auth::get_login_status().ok().as_ref(), "reader")?;
-		let pages = html.select("astro-island[props*=pages]")
-			.and_then(|mut elements| elements.find_map(|el| reader_pages(&el.attr("props")?)));
-		aidoku::println!("[Asura25] web/reader pages={}", if pages.is_some() { "ready" } else { "unusable" });
-		pages.ok_or_else(|| error!("Asura reader page did not contain usable page data"))
 	}
 }
 
@@ -906,8 +983,8 @@ fn site_html(url: &str, account: Option<&LoginStatus>, stage: &'static str) -> R
 	if !cookies.is_empty() {
 		req.set_header("Cookie", &cookies.join("; "));
 	}
-	aidoku::println!("[Asura25] web/{stage} start session={session}");
-	let response = req.send().inspect_err(|_| aidoku::println!("[Asura25] web/{stage} transport_error"))?;
+	aidoku::println!("[Asura26] web/{stage} start session={session}");
+	let response = req.send().inspect_err(|_| aidoku::println!("[Asura26] web/{stage} transport_error"))?;
 	checked_html(&response, stage, session)
 }
 
@@ -916,7 +993,7 @@ impl WebLoginHandler for AsuraScans {
 		match key.as_str() {
 			VERIFY_KEY => {
 				let accepted = verification_cookie(&cookies).is_some();
-				aidoku::println!("[Asura25] web/verification accepted={accepted}");
+				aidoku::println!("[Asura26] web/verification accepted={accepted}");
 				Ok(accepted)
 			},
 			"login" => auth::handle_login(cookies),

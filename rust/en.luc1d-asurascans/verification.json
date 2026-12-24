@@ -1,6 +1,6 @@
 {
   "id": "en.luc1d-asurascans",
-  "version": 25,
+  "version": 26,
   "sha256": null,
   "bytes": null,
   "languages": [
@@ -10,7 +10,8 @@
   "package_verified": false,
   "runtime_tested": false,
   "device_tested": false,
-  "fixture_tests_passed": 36,
+  "fixture_tests_passed": 40,
+  "guest_reader": "v26 tries the reader API for public chapters without requiring an account refresh. Offline fixtures cover access, page order and malformed responses. The direct public reader probe returned a Cloudflare challenge (HTTP 403). Aidoku device test pending.",
   "reader_diagnostics": "v25 reports request stages, session state, HTTP status, challenge detection and page parsing. Device behavior remains unverified.",
   "manual_verification": "v24 adds a separate user-initiated website verification setting. Offline tests cover login separation, malformed values and host scope. No device verification yet.",
   "reader_checks": "v23 detects challenge responses and skips empty reader islands. Public requests returned HTTP 403 on 2026-12-24. Device playback remains unverified.",
