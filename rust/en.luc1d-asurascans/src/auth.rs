@@ -85,10 +85,10 @@ pub fn get_login_status() -> Result<LoginStatus> {
 }
 
 fn refresh(refresh_token: &str) -> Result<LoginStatus> {
-	let mut res: RefreshResponse = Request::post(format!("{API_URL}/auth/refresh"))?
+	let req = Request::post(format!("{API_URL}/auth/refresh"))?
 		.header("Content-Type", "application/json")
-		.body(format!("{{\"refresh_token\":\"{refresh_token}\"}}"))
-		.json_owned()?;
+		.body(format!("{{\"refresh_token\":\"{refresh_token}\"}}"));
+	let mut res: RefreshResponse = crate::api_json(req, "refresh")?;
 	if res.data.refresh_token.is_none() {
 		res.data.refresh_token = Some(refresh_token.into());
 	}

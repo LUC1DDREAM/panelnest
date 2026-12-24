@@ -45,11 +45,40 @@ fn access_error(code: i32, mitigated: Option<&str>, title: Option<&str>) -> Opti
 	}
 }
 
-fn checked_html(response: &aidoku::imports::net::Response) -> Result<aidoku::imports::html::Document> {
+// Log only fixed labels and numeric HTTP status. Never print request or response data.
+fn outcome(code: i32, header: Option<&str>, title: Option<&str>) -> &'static str {
+	match access_error(code, header, title) {
+		Some(CHALLENGE) => "challenge",
+		Some(DENIED) => "forbidden",
+		Some(LIMITED) => "rate_limited",
+		_ if code == 401 => "unauthorized",
+		_ if (200..300).contains(&code) => "success",
+		_ => "unexpected_status",
+	}
+}
+
+fn api_json<T: serde::de::DeserializeOwned>(req: Request, stage: &'static str) -> Result<T> {
+	aidoku::println!("[Asura25] api/{stage} start");
+	let response = req.send().inspect_err(|_| aidoku::println!("[Asura25] api/{stage} transport_error"))?;
+	let code = response.status_code();
+	let header = response.get_header("cf-mitigated");
+	let html = response.get_header("Content-Type").is_some_and(|s| s.to_ascii_lowercase().contains("text/html"));
+	let title = if html {
+		response.get_html().ok().and_then(|doc| doc.select_first("title").and_then(|el| el.text()))
+	} else { None };
+	let result = outcome(code, header.as_deref(), title.as_deref());
+	let data = response.get_json_owned::<T>();
+	aidoku::println!("[Asura25] api/{stage} http={code} result={result} decoded={}", data.is_ok());
+	data
+}
+
+fn checked_html(response: &aidoku::imports::net::Response, stage: &'static str, session: &'static str) -> Result<aidoku::imports::html::Document> {
 	let code = response.status_code();
 	let header = response.get_header("cf-mitigated");
 	let html = response.get_html();
 	let title = html.as_ref().ok().and_then(|doc| doc.select_first("title")).and_then(|el| el.text());
+	let result = outcome(code, header.as_deref(), title.as_deref());
+	aidoku::println!("[Asura25] web/{stage} http={code} result={result} session={session} parsed={}", html.is_ok());
 	if let Some(message) = access_error(code, header.as_deref(), title.as_deref()) {
 		return Err(aidoku::imports::error::AidokuError::Message(message.into()));
 	}
@@ -201,7 +230,7 @@ impl Source for AsuraScans {
 	) -> Result<MangaPageResult> {
 		let hide_bookmarked = hide_bookmarked_requested(&filters);
 		let url = browse_url(query.as_deref(), page, &filters)?;
-		let html = site_html(&url, None)?;
+		let html = site_html(&url, None, "search")?;
 
 		let mut entries = html
 			.select("#series-grid > .series-card")
@@ -244,7 +273,7 @@ impl Source for AsuraScans {
 		let mut api_chapters_loaded = false;
 		if needs_chapters {
 			let endpoint = format!("{API_URL}/series/{}/chapters", manga.key);
-			if let Ok(payload) = Request::get(endpoint)?.json_owned::<serde_json::Value>()
+			if let Ok(payload) = api_json::<serde_json::Value>(Request::get(endpoint)?, "chapters")
 				&& let Some(rows) = payload["data"].as_array()
 			{
 				let subscribed = auth::is_subscribed();
@@ -266,7 +295,10 @@ impl Source for AsuraScans {
 				}
 			}
 		}
-		let html = match site_html(&url, None) {
+		if needs_chapters && !api_chapters_loaded {
+			aidoku::println!("[Asura25] api/chapters unusable fallback=web/series");
+		}
+		let html = match site_html(&url, None, "series") {
 			Err(_) if api_chapters_loaded => return Ok(manga),
 			result => result?,
 		};
@@ -369,6 +401,7 @@ impl Source for AsuraScans {
 	}
 
 	fn get_page_list(&self, manga: Manga, chapter: Chapter) -> Result<Vec<Page>> {
+		aidoku::println!("[Asura25] reader start");
 		// Recheck the source before either reader endpoint: cached Chapter.locked
 		// may be stale, and elapsed timers alone never grant premium access.
 		let mut series = manga.clone();
@@ -389,12 +422,14 @@ impl Source for AsuraScans {
 			Err(_) if has_suffix => self.get_manga_update(manga.clone(), false, true)?,
 			result => result?,
 		};
-		chapters::require_readable(
-			current
-				.chapters
-				.as_ref()
-				.and_then(|chapters| chapters.iter().find(|current| current.key == chapter.key)),
-		)?;
+		let row = current.chapters.as_ref().and_then(|rows| rows.iter().find(|row| row.key == chapter.key));
+		let availability = match row {
+			None => "missing",
+			Some(ch) if ch.locked => "locked",
+			_ => "readable",
+		};
+		aidoku::println!("[Asura25] reader availability={availability}");
+		chapters::require_readable(row)?;
 		if let Ok(status) = auth::get_login_status() {
 			let api_url = format!("{API_URL}/series/{}/chapters/{}", manga.key, chapter.key);
 			let mut api_req = Request::get(api_url)?;
@@ -406,7 +441,7 @@ impl Source for AsuraScans {
 						status.access_token, status.refresh_token
 					),
 				);
-			if let Ok(json) = api_req.json_owned::<serde_json::Value>()
+			if let Ok(json) = api_json::<serde_json::Value>(api_req, "reader")
 				&& let Some(page_arr) = json["data"]["chapter"]["pages"].as_array()
 			{
 				let mut pages = Vec::new();
@@ -421,16 +456,21 @@ impl Source for AsuraScans {
 					pages.push(numbered_reader_page(url.into(), pages.len() + 1));
 				}
 				if !pages.is_empty() {
+					aidoku::println!("[Asura25] api/reader pages=ready");
 					return Ok(pages);
 				}
 			}
+			aidoku::println!("[Asura25] api/reader unusable fallback=web/reader");
+		} else {
+			aidoku::println!("[Asura25] api/reader skipped=no_active_login");
 		}
 
-		let url = current.chapters.as_ref().and_then(|rows| rows.iter().find(|row| row.key == chapter.key)).and_then(|row| row.url.clone()).ok_or_else(|| error!("Missing chapter URL"))?;
-		let html = site_html(&url, auth::get_login_status().ok().as_ref())?;
-		html.select("astro-island[props*=pages]")
-			.and_then(|mut elements| elements.find_map(|el| reader_pages(&el.attr("props")?)))
-			.ok_or_else(|| error!("Asura reader page did not contain usable page data"))
+		let url = row.and_then(|row| row.url.as_deref()).ok_or_else(|| error!("Missing chapter URL"))?;
+		let html = site_html(url, auth::get_login_status().ok().as_ref(), "reader")?;
+		let pages = html.select("astro-island[props*=pages]")
+			.and_then(|mut elements| elements.find_map(|el| reader_pages(&el.attr("props")?)));
+		aidoku::println!("[Asura25] web/reader pages={}", if pages.is_some() { "ready" } else { "unusable" });
+		pages.ok_or_else(|| error!("Asura reader page did not contain usable page data"))
 	}
 }
 
@@ -470,7 +510,7 @@ fn parse_browse_genres(props: &str) -> Result<Vec<(String, String)>> {
 }
 
 fn browse_genres() -> Result<Vec<(String, String)>> {
-	let html = site_html(&format!("{BASE_URL}/browse"), None)?;
+	let html = site_html(&format!("{BASE_URL}/browse"), None, "filters")?;
 	let props = html
 		.select_first("astro-island[component-url*=BrowseFilters]")
 		.and_then(|el| el.attr("props"))
@@ -524,7 +564,7 @@ fn with_bookmark_filter(mut filters: Vec<Filter>, logged_in: bool) -> Vec<Filter
 
 impl Home for AsuraScans {
 	fn get_home(&self) -> Result<HomeLayout> {
-		let html = site_html(BASE_URL, None)?;
+		let html = site_html(BASE_URL, None, "home")?;
 
 		let mut components = Vec::new();
 
@@ -754,7 +794,7 @@ impl ListingProvider for AsuraScans {
 		}
 		match listing.id.as_str() {
 			"Ranking" => {
-				let html = site_html(&format!("{BASE_URL}/series-ranking"), None)?;
+				let html = site_html(&format!("{BASE_URL}/series-ranking"), None, "ranking")?;
 				let entries = html
 					.select(".comics-ranking-list > a")
 					.map(|els| {
@@ -836,7 +876,17 @@ fn site_url(url: &str) -> bool {
 	url == BASE_URL || url.starts_with("https://asurascans.com/")
 }
 
-fn site_html(url: &str, account: Option<&LoginStatus>) -> Result<aidoku::imports::html::Document> {
+fn session_state(verified: bool, saved: Option<&HashMap<String, String>>) -> (&'static str, Option<&str>) {
+	if !verified { return ("not_verified", None); }
+	let Some(map) = saved else { return ("storage_missing", None) };
+	match verification_cookie(map) {
+		Some(value) => ("attached", Some(value)),
+		None if map.contains_key("cf_clearance") => ("invalid", None),
+		None => ("missing", None),
+	}
+}
+
+fn site_html(url: &str, account: Option<&LoginStatus>, stage: &'static str) -> Result<aidoku::imports::html::Document> {
 	if !site_url(url) {
 		return Err(error!("Unexpected Asura website URL"));
 	}
@@ -847,26 +897,57 @@ fn site_html(url: &str, account: Option<&LoginStatus>) -> Result<aidoku::imports
 		cookies.push(format!("access_token={}; refresh_token={}", status.access_token, status.refresh_token));
 	}
 	// Aidoku updates the web sheet's cookie map even before the user finishes verification.
-	if defaults_get::<String>(VERIFY_KEY).is_some()
-		&& let Some(saved) = aidoku::imports::defaults::defaults_get_map(VERIFY_KEY)
-		&& let Some(value) = verification_cookie(&saved)
-	{
+	let verified = defaults_get::<String>(VERIFY_KEY).is_some();
+	let saved = verified.then(|| aidoku::imports::defaults::defaults_get_map(VERIFY_KEY)).flatten();
+	let (session, value) = session_state(verified, saved.as_ref());
+	if let Some(value) = value {
 		cookies.push(format!("cf_clearance={value}"));
 	}
 	if !cookies.is_empty() {
 		req.set_header("Cookie", &cookies.join("; "));
 	}
-	checked_html(&req.send()?)
+	aidoku::println!("[Asura25] web/{stage} start session={session}");
+	let response = req.send().inspect_err(|_| aidoku::println!("[Asura25] web/{stage} transport_error"))?;
+	checked_html(&response, stage, session)
 }
 
 impl WebLoginHandler for AsuraScans {
 	fn handle_web_login(&self, key: String, cookies: HashMap<String, String>) -> Result<bool> {
 		match key.as_str() {
-			VERIFY_KEY => Ok(verification_cookie(&cookies).is_some()),
+			VERIFY_KEY => {
+				let accepted = verification_cookie(&cookies).is_some();
+				aidoku::println!("[Asura25] web/verification accepted={accepted}");
+				Ok(accepted)
+			},
 			"login" => auth::handle_login(cookies),
 			_ => Ok(false),
 		}
 	}
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn session_diagnostics_cover_incomplete_storage() {
+	let mut map = HashMap::new();
+	assert_eq!(session_state(true, None), ("storage_missing", None));
+	assert_eq!(session_state(true, Some(&map)), ("missing", None));
+	map.insert("cf_clearance".into(), "".into());
+	assert_eq!(session_state(true, Some(&map)), ("invalid", None));
+	map.insert("cf_clearance".into(), "fixture".into());
+	assert_eq!(session_state(false, Some(&map)), ("not_verified", None));
+	assert_eq!(session_state(true, Some(&map)), ("attached", Some("fixture")));
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn diagnostics_do_not_echo_response_text() {
+	assert_eq!(outcome(200, Some("private"), Some("private")), "success");
+	assert_eq!(outcome(200, None, Some("Just a moment...")), "challenge");
+	assert_eq!(outcome(403, Some("challenge"), None), "challenge");
+	assert_eq!(outcome(403, None, None), "forbidden");
+	assert_eq!(outcome(401, None, None), "unauthorized");
+	assert_eq!(outcome(429, None, None), "rate_limited");
+	assert_eq!(outcome(500, None, None), "unexpected_status");
 }
 
 #[cfg(test)]
