@@ -58,8 +58,7 @@ fn outcome(code: i32, header: Option<&str>, title: Option<&str>) -> &'static str
 }
 
 fn api_json<T: serde::de::DeserializeOwned>(req: Request, stage: &'static str) -> Result<T> {
-	aidoku::println!("[Asura26] api/{stage} start");
-	let response = req.send().inspect_err(|_| aidoku::println!("[Asura26] api/{stage} transport_error"))?;
+	let response = req.send().inspect_err(|_| aidoku::println!("[Asura27] api/{stage} transport_error"))?;
 	let code = response.status_code();
 	let header = response.get_header("cf-mitigated");
 	let html = response.get_header("Content-Type").is_some_and(|s| s.to_ascii_lowercase().contains("text/html"));
@@ -68,7 +67,12 @@ fn api_json<T: serde::de::DeserializeOwned>(req: Request, stage: &'static str) -
 	} else { None };
 	let result = outcome(code, header.as_deref(), title.as_deref());
 	let data = response.get_json_owned::<T>();
-	aidoku::println!("[Asura26] api/{stage} http={code} result={result} decoded={}", data.is_ok());
+	if result != "success" || data.is_err() {
+		aidoku::println!("[Asura27] api/{stage} http={code} result={result} decoded={}", data.is_ok());
+	}
+	if result != "success" {
+		return Err(error!("Asura API request failed (HTTP {})", code));
+	}
 	data
 }
 
@@ -78,7 +82,9 @@ fn checked_html(response: &aidoku::imports::net::Response, stage: &'static str, 
 	let html = response.get_html();
 	let title = html.as_ref().ok().and_then(|doc| doc.select_first("title")).and_then(|el| el.text());
 	let result = outcome(code, header.as_deref(), title.as_deref());
-	aidoku::println!("[Asura26] web/{stage} http={code} result={result} session={session} parsed={}", html.is_ok());
+	if result != "success" || html.is_err() {
+		aidoku::println!("[Asura27] web/{stage} http={code} result={result} session={session}");
+	}
 	if let Some(message) = access_error(code, header.as_deref(), title.as_deref()) {
 		return Err(aidoku::imports::error::AidokuError::Message(message.into()));
 	}
@@ -268,7 +274,6 @@ impl Source for AsuraScans {
 	}
 
 	fn get_page_list(&self, manga: Manga, chapter: Chapter) -> Result<Vec<Page>> {
-		aidoku::println!("[Asura26] reader start");
 		// Recheck the source before either reader endpoint: cached Chapter.locked
 		// may be stale, and elapsed timers alone never grant premium access.
 		let mut series = manga.clone();
@@ -291,16 +296,8 @@ impl Source for AsuraScans {
 			result => result?,
 		};
 		let row = current.chapters.as_ref().and_then(|rows| rows.iter().find(|row| row.key == chapter.key));
-		let availability = match row {
-			None => "missing",
-			Some(ch) if ch.locked => "locked",
-			_ => "readable",
-		};
-		aidoku::println!("[Asura26] reader availability={availability}");
 		chapters::require_readable(row)?;
 		let account = access.account.as_ref();
-		let mode = if account.is_some() { "subscriber" } else { "guest" };
-		aidoku::println!("[Asura26] api/reader mode={mode}");
 		let api_url = format!("{API_URL}/series/{}/chapters/{}", manga.key, chapter.key);
 		let mut api_req = Request::get(api_url)?;
 		if let Some(status) = account {
@@ -312,15 +309,13 @@ impl Source for AsuraScans {
 		if let Ok(json) = api_json::<serde_json::Value>(api_req, "reader")
 			&& let Some(pages) = api_pages(&json)
 		{
-			aidoku::println!("[Asura26] api/reader pages=ready");
 			return Ok(pages);
 		}
-		aidoku::println!("[Asura26] api/reader unusable fallback=web/reader");
+		aidoku::println!("[Asura27] api/reader unusable fallback=web/reader");
 		let url = row.and_then(|row| row.url.as_deref()).ok_or_else(|| error!("Missing chapter URL"))?;
 		let html = site_html(url, account, "reader")?;
 		let pages = html.select("astro-island[props*=pages]")
 			.and_then(|mut elements| elements.find_map(|el| reader_pages(&el.attr("props")?)));
-		aidoku::println!("[Asura26] web/reader pages={}", if pages.is_some() { "ready" } else { "unusable" });
 		pages.ok_or_else(|| error!("Asura reader page did not contain usable page data"))
 	}
 }
@@ -414,6 +409,101 @@ fn invalid_guest_response_never_returns_partial_pages() {
 	assert!(api_pages(&serde_json::json!({"error":"unauthorized"})).is_none());
 }
 
+fn apply_series(manga: &mut Manga, payload: &serde_json::Value) -> Result<()> {
+	let series = payload["data"].get("series").or_else(|| payload.get("series"))
+		.ok_or_else(|| error!("Missing Asura series details"))?;
+	let text = |key: &str| series[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+	let title = text("title").ok_or_else(|| error!("Missing Asura series title"))?;
+	manga.title = title.into();
+	if let Some(cover) = text("cover").filter(|url| is_trusted_image_url(url)) {
+		manga.cover = Some(cover.into());
+	}
+	let creator = |key: &str| text(key).filter(|s| *s != "_").map(|s| vec![s.into()]);
+	manga.authors = creator("author");
+	manga.artists = creator("artist");
+	if let Some(description) = text("description")
+		&& let Ok(doc) = aidoku::imports::html::Html::parse(description)
+		&& let Some(body) = doc.select_first("body").and_then(|el| el.text())
+	{
+		manga.description = Some(body);
+	}
+	manga.url = Some(text("public_url")
+		.and_then(|path| path.strip_prefix("/comics/"))
+		.filter(|slug| !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+		.map(helpers::get_manga_url)
+		.unwrap_or_else(|| helpers::get_manga_url(&manga.key)));
+	if let Some(genres) = series["genres"].as_array() {
+		let tags: Vec<String> = genres.iter().filter_map(|g| g["name"].as_str().map(String::from)).collect();
+		manga.content_rating = if tags.iter().any(|t| matches!(t.as_str(), "Adult" | "Ecchi")) {
+			ContentRating::Suggestive
+		} else {
+			ContentRating::Safe
+		};
+		manga.tags = Some(tags);
+	}
+	manga.status = match text("status") {
+		Some("ongoing") => MangaStatus::Ongoing,
+		Some("hiatus") => MangaStatus::Hiatus,
+		Some("completed") => MangaStatus::Completed,
+		Some("dropped" | "cancelled" | "axed") => MangaStatus::Cancelled,
+		_ => MangaStatus::Unknown,
+	};
+	manga.viewer = match text("type") {
+		Some("mangatoon") => Viewer::RightToLeft,
+		_ => Viewer::Webtoon,
+	};
+	manga.update_strategy = library_update_strategy(manga.status);
+	Ok(())
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn wrapped_series_preserves_identity_and_maps_details() {
+	let mut manga = Manga { key: "sample".into(), ..Default::default() };
+	let payload = serde_json::json!({"data":{"series":{
+		"title":"Sample", "artist":"_", "author":"Writer", "genres":[{"name":"Ecchi"}],
+		"cover":"https://cdn.asurascans.com/sample.jpg", "status":"completed",
+		"type":"mangatoon", "description":"<p>First &amp; second</p>", "public_url":"/comics/sample-12345678"
+	}}});
+	apply_series(&mut manga, &payload).unwrap();
+	assert_eq!(manga.key, "sample");
+	assert_eq!(manga.title, "Sample");
+	assert_eq!(manga.url.as_deref(), Some("https://asurascans.com/comics/sample-12345678"));
+	assert_eq!(manga.cover.as_deref(), Some("https://cdn.asurascans.com/sample.jpg"));
+	assert_eq!(manga.description.as_deref(), Some("First & second"));
+	assert_eq!(manga.authors.unwrap()[0], "Writer");
+	assert!(manga.artists.is_none());
+	assert_eq!(manga.tags.unwrap()[0], "Ecchi");
+	assert!(matches!(manga.content_rating, ContentRating::Suggestive));
+	assert!(matches!(manga.viewer, Viewer::RightToLeft));
+	assert_eq!(manga.update_strategy, UpdateStrategy::Never);
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn bare_series_keeps_cover_and_uses_safe_url() {
+	let mut manga = Manga { key: "sample".into(), cover: Some("existing".into()), ..Default::default() };
+	let payload = serde_json::json!({"series":{
+		"title":"Sample", "status":"ongoing", "public_url":"https://example.org/", "cover":"https://example.org/1"
+	}});
+	apply_series(&mut manga, &payload).unwrap();
+	assert_eq!(manga.cover.as_deref(), Some("existing"));
+	assert_eq!(manga.url.as_deref(), Some("https://asurascans.com/comics/sample"));
+	assert!(matches!(manga.status, MangaStatus::Ongoing));
+	assert!(matches!(manga.viewer, Viewer::Webtoon));
+	assert_eq!(manga.update_strategy, UpdateStrategy::Always);
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn bad_series_response_leaves_existing_details_untouched() {
+	let mut manga = Manga { title: "Existing".into(), ..Default::default() };
+	for payload in [serde_json::json!({"data":null}), serde_json::json!({"series":{"title":" "}})] {
+		assert!(apply_series(&mut manga, &payload).is_err());
+		assert_eq!(manga.title, "Existing");
+	}
+}
+
 impl AsuraScans {
 	fn load_manga(
 		&self,
@@ -423,8 +513,19 @@ impl AsuraScans {
 		access: &mut ChapterAccess,
 	) -> Result<Manga> {
 		let url = helpers::get_manga_url(&manga.key);
-		let mut api_chapters_loaded = false;
-		if needs_chapters {
+		// Metadata failures must not discard a usable list or delay a reader-only request.
+		if needs_details {
+			let endpoint = format!("{API_URL}/series/{}", manga.key);
+			let details = Request::get(endpoint).map_err(aidoku::imports::error::AidokuError::from)
+				.and_then(|req| api_json::<serde_json::Value>(req, "series"))
+				.and_then(|payload| apply_series(&mut manga, &payload));
+			if let Err(err) = details {
+				if !needs_chapters { return Err(err); }
+				aidoku::println!("[Asura27] api/series unavailable; keeping existing details");
+			}
+		}
+		if !needs_chapters { return Ok(manga); }
+		{
 			let endpoint = format!("{API_URL}/series/{}/chapters", manga.key);
 			if let Ok(payload) = api_json::<serde_json::Value>(Request::get(endpoint)?, "chapters")
 				&& let Some(rows) = payload["data"].as_array()
@@ -442,82 +543,14 @@ impl AsuraScans {
 				if chapters.len() == rows.len() {
 					manga.chapters = Some(chapters.into_iter().filter(|ch| show_locked || !ch.locked)
 						.map(|ch| chapters::with_series_thumbnail(ch, &manga.cover)).collect());
-					api_chapters_loaded = true;
-					if !needs_details { return Ok(manga); }
+					return Ok(manga);
 				}
 			}
 		}
-		if needs_chapters && !api_chapters_loaded {
-			aidoku::println!("[Asura26] api/chapters unusable fallback=web/series");
-		}
-		let html = match site_html(&url, None, "series") {
-			Err(_) if api_chapters_loaded => return Ok(manga),
-			result => result?,
-		};
-
-		if needs_details {
-			manga.title = html
-				.select_first("h1.text-xl.font-semibold")
-				.and_then(|el| el.own_text())
-				.unwrap_or(manga.title);
-			manga.cover = html
-				.select_first("div#desktop-cover-container img")
-				.and_then(|el| el.attr("abs:src"));
-			manga.artists = html.select("a[href^=/browse?artist]").map(|els| {
-				els.filter_map(|el| el.text())
-					.filter(|s| s != "_")
-					.collect()
-			});
-			manga.authors = html.select("a[href^=/browse?author]").map(|els| {
-				els.filter_map(|el| el.text())
-					.filter(|s| s != "_")
-					.collect()
-			});
-			manga.description = html
-				.select_first("div#description-text")
-				.and_then(|el| el.text());
-			manga.url = Some(url);
-			manga.tags = html
-				.select("a[href^=/browse?genres=]")
-				.map(|els| els.filter_map(|el| el.text()).collect());
-			manga.status = html
-				.select_first(
-					"div.flex.gap-3.pt-4.border-t > div:nth-child(1) > div > span.text-base",
-				)
-				.and_then(|el| el.text())
-				.map(|s| match s.as_str() {
-					"ongoing" => MangaStatus::Ongoing,
-					"hiatus" => MangaStatus::Hiatus,
-					"completed" => MangaStatus::Completed,
-					"dropped" => MangaStatus::Cancelled,
-					_ => MangaStatus::Unknown,
-				})
-				.unwrap_or_default();
-			let tags = manga.tags.as_deref().unwrap_or_default();
-			manga.content_rating = if tags
-				.as_ref()
-				.iter()
-				.any(|e| matches!(e.as_str(), "Adult" | "Ecchi"))
-			{
-				ContentRating::Suggestive
-			} else {
-				ContentRating::Safe
-			};
-			manga.viewer = html
-				.select_first(
-					"div.flex.gap-3.pt-4.border-t > div:nth-child(2) > div > span.text-base",
-				)
-				.and_then(|el| el.text())
-				.map(|s| match s.as_str() {
-					"manhwa" => Viewer::Webtoon,
-					"manhua" => Viewer::Webtoon,
-					"mangatoon" => Viewer::RightToLeft,
-					_ => Viewer::Webtoon,
-				})
-				.unwrap_or(Viewer::Webtoon);
-		}
-
-		if needs_chapters && !api_chapters_loaded {
+		// The HTML series page is only a fallback for missing chapter metadata.
+		aidoku::println!("[Asura27] api/chapters unusable fallback=web/series");
+		let html = site_html(&url, None, "series")?;
+		{
 			let json = html.select("astro-island[props*=chapters]")
 				.and_then(|elements| elements.filter_map(|el| {
 					let props = el.attr("props")?;
@@ -983,8 +1016,7 @@ fn site_html(url: &str, account: Option<&LoginStatus>, stage: &'static str) -> R
 	if !cookies.is_empty() {
 		req.set_header("Cookie", &cookies.join("; "));
 	}
-	aidoku::println!("[Asura26] web/{stage} start session={session}");
-	let response = req.send().inspect_err(|_| aidoku::println!("[Asura26] web/{stage} transport_error"))?;
+	let response = req.send().inspect_err(|_| aidoku::println!("[Asura27] web/{stage} transport_error"))?;
 	checked_html(&response, stage, session)
 }
 
@@ -992,9 +1024,7 @@ impl WebLoginHandler for AsuraScans {
 	fn handle_web_login(&self, key: String, cookies: HashMap<String, String>) -> Result<bool> {
 		match key.as_str() {
 			VERIFY_KEY => {
-				let accepted = verification_cookie(&cookies).is_some();
-				aidoku::println!("[Asura26] web/verification accepted={accepted}");
-				Ok(accepted)
+				Ok(verification_cookie(&cookies).is_some())
 			},
 			"login" => auth::handle_login(cookies),
 			_ => Ok(false),
