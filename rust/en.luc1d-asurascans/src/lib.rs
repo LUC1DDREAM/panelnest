@@ -27,6 +27,65 @@ use models::*;
 
 const BASE_URL: &str = "https://asurascans.com";
 const API_URL: &str = "https://api.asurascans.com/api";
+const CHALLENGE: &str = "Cloudflare verification required. Open Asura Scans in Aidoku's web view, complete verification and retry.";
+const DENIED: &str = "Asura denied access (HTTP 403). Check access in Aidoku's web view.";
+const LIMITED: &str = "Asura rate limit reached (HTTP 429). Please try again later.";
+
+fn access_error(code: i32, mitigated: Option<&str>, title: Option<&str>) -> Option<&'static str> {
+	if mitigated.is_some_and(|s| s.eq_ignore_ascii_case("challenge"))
+		|| title.is_some_and(|s| s.trim().starts_with("Just a moment"))
+	{
+		Some(CHALLENGE)
+	} else {
+		match code {
+			403 => Some(DENIED),
+			429 => Some(LIMITED),
+			_ => None,
+		}
+	}
+}
+
+fn checked_html(response: &aidoku::imports::net::Response) -> Result<aidoku::imports::html::Document> {
+	let code = response.status_code();
+	let header = response.get_header("cf-mitigated");
+	let html = response.get_html();
+	let title = html.as_ref().ok().and_then(|doc| doc.select_first("title")).and_then(|el| el.text());
+	if let Some(message) = access_error(code, header.as_deref(), title.as_deref()) {
+		return Err(aidoku::imports::error::AidokuError::Message(message.into()));
+	}
+	if code >= 400 {
+		return Err(error!("Asura returned HTTP {}", code));
+	}
+	Ok(html?)
+}
+
+fn reader_pages(props: &str) -> Option<Vec<Page>> {
+	let json: serde_json::Value = serde_json::from_str(props).ok()?;
+	let rows = json["pages"][1].as_array()?;
+	if rows.is_empty() { return None; }
+	rows.iter().enumerate().map(|(i, row)| {
+		let url = row[1]["url"][1].as_str()?;
+		is_trusted_image_url(url).then(|| numbered_reader_page(url.into(), i + 1))
+	}).collect()
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn challenge_and_http_errors_are_distinct() {
+	assert_eq!(access_error(403, None, Some("Just a moment...")), Some(CHALLENGE));
+	assert_eq!(access_error(200, Some("challenge"), None), Some(CHALLENGE));
+	assert_eq!(access_error(403, None, None), Some(DENIED));
+	assert_eq!(access_error(429, None, None), Some(LIMITED));
+	assert_eq!(access_error(200, None, Some("Chapter 1")), None);
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn reader_skips_unrelated_or_empty_islands() {
+	let inputs = ["{}", r#"{"pages":[1,[]]}"#, r#"{"pages":[1,[[0,{"url":[0,"https://cdn.asurascans.com/1.jpg"]}]]]}"#];
+	assert_eq!(inputs.iter().find_map(|s| reader_pages(s)).unwrap().len(), 1);
+	assert!(reader_pages(r#"{"pages":[1,[[0,{}]]]}"#).is_none());
+}
 
 fn is_trusted_image_url(url: &str) -> bool {
 	let Some(authority) = url.strip_prefix("https://") else {
@@ -208,11 +267,10 @@ impl Source for AsuraScans {
 			}
 		}
 		let response = Request::get(&url)?.send()?;
-		if response.status_code() == 403 || response.get_header("cf-mitigated").as_deref() == Some("challenge") {
-			if needs_chapters && api_chapters_loaded { return Ok(manga); }
-			return Err(error!("Asura denied the series request; chapter availability could not be verified"));
-		}
-		let html = response.get_html()?;
+		let html = match checked_html(&response) {
+			Err(_) if api_chapters_loaded => return Ok(manga),
+			result => result?,
+		};
 
 		if needs_details {
 			manga.title = html
@@ -326,6 +384,9 @@ impl Source for AsuraScans {
 		}
 		let has_suffix = series.key != manga.key;
 		let current = match self.get_manga_update(series, false, true) {
+			Err(aidoku::imports::error::AidokuError::Message(message))
+				if matches!(message.as_str(), CHALLENGE | DENIED | LIMITED) =>
+					return Err(aidoku::imports::error::AidokuError::Message(message)),
 			Err(_) if has_suffix => self.get_manga_update(manga.clone(), false, true)?,
 			result => result?,
 		};
@@ -378,29 +439,11 @@ impl Source for AsuraScans {
 				),
 			);
 		}
-		let html = req.html()?;
-
-		let island_props = html
-			.select_first(
-				"astro-island[component-url*=ChapterReader], astro-island[opts*=ChapterReader], astro-island[props*=pages]",
-			)
-			.and_then(|el| el.attr("props"))
-			.ok_or_else(|| error!("Asura reader page did not contain page data"))?;
-
-		let json = serde_json::from_str::<serde_json::Value>(&island_props)?;
-
-		let page_arr = json["pages"][1]
-			.as_array()
-			.ok_or_else(|| error!("Missing pages"))?;
-
-		let mut pages = Vec::new();
-		for obj in page_arr {
-			let Some(url) = obj[1]["url"][1].as_str() else {
-				continue;
-			};
-			pages.push(numbered_reader_page(url.into(), pages.len() + 1));
-		}
-		Ok(pages)
+		let response = req.send()?;
+		let html = checked_html(&response)?;
+		html.select("astro-island[props*=pages]")
+			.and_then(|mut elements| elements.find_map(|el| reader_pages(&el.attr("props")?)))
+			.ok_or_else(|| error!("Asura reader page did not contain usable page data"))
 	}
 }
 
