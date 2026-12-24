@@ -12,7 +12,7 @@ All six sources are published in the root catalog. **Already installed? In Aidok
 - Discovery menu reads the genre and sort links from the selected locale current page, falling back to bundled defaults if fetching or parsing fails. Filters and home links then track WEBTOON catalog changes. Named listings cover each known genre in all three official sort orders and keep existing IDs.
 | Display name | Stable ID | Source version in this checkout |
 |---|---|---:|
-| Asura Scans [PN] | `en.luc1d-asurascans` | 22 |
+| Asura Scans [PN] | `en.luc1d-asurascans` | 23 |
 | Weeb Central [PN] | `en.luc1d-weebcentral` | 22 |
 | nhentai [PN] | `multi.luc1d-nhentai` | 29 |
 | WEBTOON [PN] | `multi.luc1d-webtoon` | 24 |
@@ -52,4 +52,4 @@ Native Swift diagnostics exercise pinned Aidoku Codable models, root/legacy JSON
 
 Gallery-source performance: nhentai v29, IMHentai v34 and HentaiFox v40 fetch one main Home feed in the normal case. Other rankings remain available as links rather than downloading multiple lists on open. The existing five-minute reader-manifest caches and fresh explicit detail requests are retained. The change reduces Home requests, not the size or latency of image downloads.
 
-Standard-source performance: WEBTOON v24 reuses already fetched documents on Home and the CANVAS series screen. Asura Scans v22 delivers its first feed before optional rankings, and Weeb Central v22 reuses a chapter manifest for up to five minutes. These request-path changes are not iPhone timing measurements.
+Standard-source performance: WEBTOON v24 reuses already fetched documents on Home and the CANVAS series screen. Asura Scans v23 delivers its first feed before optional rankings, and Weeb Central v22 reuses a chapter manifest for up to five minutes. These request-path changes are not iPhone timing measurements.
