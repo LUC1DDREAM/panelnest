@@ -13,6 +13,22 @@
 	},
 	{
 		"type": "group",
+		"title": "Cloudflare",
+		"items": [
+			{
+				"type": "login",
+				"key": "cloudflare",
+				"method": "web",
+				"title": "Resolve Cloudflare",
+				"logoutTitle": "Reset Cloudflare Verification",
+				"url": "https://asurascans.com/",
+				"clearCookiesOnLogOut": false,
+				"refreshes": ["content", "listings"]
+			}
+		]
+	},
+	{
+		"type": "group",
 		"items": [
 			{
 				"type": "login",

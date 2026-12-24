@@ -27,7 +27,7 @@ use models::*;
 
 const BASE_URL: &str = "https://asurascans.com";
 const API_URL: &str = "https://api.asurascans.com/api";
-const CHALLENGE: &str = "Cloudflare verification required. Open Asura Scans in Aidoku's web view, complete verification and retry.";
+const CHALLENGE: &str = "Open Asura source settings and tap Resolve Cloudflare. If already verified, reset verification first.";
 const DENIED: &str = "Asura denied access (HTTP 403). Check access in Aidoku's web view.";
 const LIMITED: &str = "Asura rate limit reached (HTTP 429). Please try again later.";
 
@@ -201,7 +201,7 @@ impl Source for AsuraScans {
 	) -> Result<MangaPageResult> {
 		let hide_bookmarked = hide_bookmarked_requested(&filters);
 		let url = browse_url(query.as_deref(), page, &filters)?;
-		let html = Request::get(url)?.html()?;
+		let html = site_html(&url, None)?;
 
 		let mut entries = html
 			.select("#series-grid > .series-card")
@@ -266,8 +266,7 @@ impl Source for AsuraScans {
 				}
 			}
 		}
-		let response = Request::get(&url)?.send()?;
-		let html = match checked_html(&response) {
+		let html = match site_html(&url, None) {
 			Err(_) if api_chapters_loaded => return Ok(manga),
 			result => result?,
 		};
@@ -428,19 +427,7 @@ impl Source for AsuraScans {
 		}
 
 		let url = current.chapters.as_ref().and_then(|rows| rows.iter().find(|row| row.key == chapter.key)).and_then(|row| row.url.clone()).ok_or_else(|| error!("Missing chapter URL"))?;
-		let mut req = Request::get(url)?;
-		if let Ok(status) = auth::get_login_status() {
-			req.set_header("Authorization", &format!("Bearer {}", status.access_token));
-			req.set_header(
-				"Cookie",
-				&format!(
-					"access_token={}; refresh_token={}",
-					status.access_token, status.refresh_token
-				),
-			);
-		}
-		let response = req.send()?;
-		let html = checked_html(&response)?;
+		let html = site_html(&url, auth::get_login_status().ok().as_ref())?;
 		html.select("astro-island[props*=pages]")
 			.and_then(|mut elements| elements.find_map(|el| reader_pages(&el.attr("props")?)))
 			.ok_or_else(|| error!("Asura reader page did not contain usable page data"))
@@ -483,7 +470,7 @@ fn parse_browse_genres(props: &str) -> Result<Vec<(String, String)>> {
 }
 
 fn browse_genres() -> Result<Vec<(String, String)>> {
-	let html = Request::get(format!("{BASE_URL}/browse"))?.html()?;
+	let html = site_html(&format!("{BASE_URL}/browse"), None)?;
 	let props = html
 		.select_first("astro-island[component-url*=BrowseFilters]")
 		.and_then(|el| el.attr("props"))
@@ -537,7 +524,7 @@ fn with_bookmark_filter(mut filters: Vec<Filter>, logged_in: bool) -> Vec<Filter
 
 impl Home for AsuraScans {
 	fn get_home(&self) -> Result<HomeLayout> {
-		let html = Request::get(BASE_URL)?.html()?;
+		let html = site_html(BASE_URL, None)?;
 
 		let mut components = Vec::new();
 
@@ -767,7 +754,7 @@ impl ListingProvider for AsuraScans {
 		}
 		match listing.id.as_str() {
 			"Ranking" => {
-				let html = Request::get(format!("{BASE_URL}/series-ranking"))?.html()?;
+				let html = site_html(&format!("{BASE_URL}/series-ranking"), None)?;
 				let entries = html
 					.select(".comics-ranking-list > a")
 					.map(|els| {
@@ -837,9 +824,79 @@ impl DynamicListings for AsuraScans {
 	}
 }
 
+const VERIFY_KEY: &str = "cloudflare";
+
+fn verification_cookie(cookies: &HashMap<String, String>) -> Option<&str> {
+	cookies.get("cf_clearance").map(String::as_str).filter(|s| {
+		!s.is_empty() && s.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b';' | b',' | b'"' | b'\\'))
+	})
+}
+
+fn site_url(url: &str) -> bool {
+	url == BASE_URL || url.starts_with("https://asurascans.com/")
+}
+
+fn site_html(url: &str, account: Option<&LoginStatus>) -> Result<aidoku::imports::html::Document> {
+	if !site_url(url) {
+		return Err(error!("Unexpected Asura website URL"));
+	}
+	let mut req = Request::get(url)?;
+	let mut cookies = Vec::new();
+	if let Some(status) = account {
+		req.set_header("Authorization", &format!("Bearer {}", status.access_token));
+		cookies.push(format!("access_token={}; refresh_token={}", status.access_token, status.refresh_token));
+	}
+	// Aidoku updates the web sheet's cookie map even before the user finishes verification.
+	if defaults_get::<String>(VERIFY_KEY).is_some()
+		&& let Some(saved) = aidoku::imports::defaults::defaults_get_map(VERIFY_KEY)
+		&& let Some(value) = verification_cookie(&saved)
+	{
+		cookies.push(format!("cf_clearance={value}"));
+	}
+	if !cookies.is_empty() {
+		req.set_header("Cookie", &cookies.join("; "));
+	}
+	checked_html(&req.send()?)
+}
+
 impl WebLoginHandler for AsuraScans {
-	fn handle_web_login(&self, _key: String, cookies: HashMap<String, String>) -> Result<bool> {
-		auth::handle_login(cookies)
+	fn handle_web_login(&self, key: String, cookies: HashMap<String, String>) -> Result<bool> {
+		match key.as_str() {
+			VERIFY_KEY => Ok(verification_cookie(&cookies).is_some()),
+			"login" => auth::handle_login(cookies),
+			_ => Ok(false),
+		}
+	}
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn verification_is_separate_from_account_login() {
+	let mut cookies = HashMap::new();
+	cookies.insert("access_token".into(), "fixture".into());
+	assert!(!AsuraScans.handle_web_login(VERIFY_KEY.into(), cookies.clone()).unwrap());
+	cookies.insert("cf_clearance".into(), "fixture-123".into());
+	assert!(AsuraScans.handle_web_login(VERIFY_KEY.into(), cookies.clone()).unwrap());
+	assert!(!AsuraScans.handle_web_login("unknown".into(), cookies).unwrap());
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn verification_rejects_empty_or_malformed_values() {
+	let mut cookies = HashMap::new();
+	for value in ["", " ", "a;b", "a\r\nb"] {
+		cookies.insert("cf_clearance".into(), value.into());
+		assert!(verification_cookie(&cookies).is_none());
+	}
+}
+
+#[cfg(test)]
+#[aidoku_test::aidoku_test]
+fn verification_is_scoped_to_the_website() {
+	assert!(site_url(BASE_URL));
+	assert!(site_url("https://asurascans.com/comics/example/chapter/1"));
+	for url in [API_URL, "https://cdn.asurascans.com/", "https://asurascans.com.example/", "http://asurascans.com/"] {
+		assert!(!site_url(url));
 	}
 }
 
