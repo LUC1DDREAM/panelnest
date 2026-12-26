@@ -590,97 +590,250 @@ fn gallery_language(doc: &Document) -> Option<String> {
 fn input(doc: &Document, id: &str) -> Result<String> {
 	doc.select_first(&format!("input#{id}"))
 		.and_then(|e| e.attr("value"))
+		.map(|s| s.trim().to_string())
 		.filter(|s| !s.is_empty())
-		.ok_or(error!("Missing reader metadata"))
+		.ok_or_else(|| error!("Missing reader metadata: {id}"))
 }
-fn parse_pages(doc: &Document, gallery_id: &str) -> Result<Vec<Page>> {
+
+fn numeric(value: &str) -> bool {
+	!value.is_empty() && value.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn page_count(doc: &Document) -> Result<usize> {
+	// Older gallery layouts expose a hidden count; some layouts only
+	// advertise a visible "Pages:" value alongside the reader link.
+	let hidden = doc.select_first("input#load_pages")
+		.and_then(|el| el.attr("value"));
+	let visible = doc.select("span.i_text.pages").and_then(|labels| {
+		labels.filter_map(|el| el.text()).find_map(|label| {
+			label.trim().strip_prefix("Pages:").map(|v| v.trim().to_string())
+		})
+	});
+	let parse = |value: &str| -> Result<usize> {
+		let value = value.trim();
+		ensure!(numeric(value), "Invalid page count");
+		let count = value.parse::<usize>().map_err(|_| error!("Invalid page count"))?;
+		ensure!(count > 0 && count <= 10000, "Invalid page count");
+		Ok(count)
+	};
+	match (hidden, visible) {
+		(Some(hidden), Some(visible)) => {
+			let count = parse(&hidden)?;
+			ensure!(count == parse(&visible)?, "Conflicting page counts");
+			Ok(count)
+		}
+		(Some(value), None) | (None, Some(value)) => parse(&value),
+		(None, None) => Err(error!("Missing reader page count")),
+	}
+}
+
+fn image_host(url: &str) -> Result<&str> {
+	let domain = BASE_URL.trim_start_matches("https://");
+	let host = url
+		.strip_prefix("https://")
+		.and_then(|value| value.split_once('/').map(|(host, _)| host))
+		.ok_or(error!("Invalid image URL"))?;
 	ensure!(
-		!gallery_id.is_empty() && gallery_id.bytes().all(|byte| byte.is_ascii_digit()),
-		"Invalid gallery key"
+		host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+			&& (host == domain || host.ends_with(&format!(".{domain}"))),
+		"Unexpected image host"
 	);
-	let referer = format!("{BASE_URL}/gallery/{gallery_id}/");
-	let mut page_context = PageContext::new();
-	page_context.insert("url".into(), referer);
+	Ok(host)
+}
+
+// The canonical reader route must identify the same gallery and a positive page.
+// Only real reader URLs are accepted; no conversion from thumbnail filenames.
+fn reader_parts(url: &str) -> Option<(&str, usize)> {
+	let relative = url.strip_prefix(BASE_URL).unwrap_or(url);
+	let path = relative.strip_prefix("/g/")?;
+	let (id, number) = path.strip_suffix('/').unwrap_or(path).split_once('/')?;
+	if !numeric(id) || !numeric(number) { return None; }
+	let page = number.parse::<usize>().ok()?;
+	(page > 0 && page <= 10000).then_some((id, page))
+}
+
+fn reader_referer(url: &str, context: Option<&PageContext>) -> Result<String> {
+	let (gallery, _) = reader_parts(url).ok_or(error!("Invalid reader page URL"))?;
+	let referer = format!("{BASE_URL}/gallery/{gallery}/");
+	ensure!(
+		context.is_some_and(|ctx| ctx.get("url") == Some(&referer)
+			&& ctx.get("reader").is_some_and(|v| v == "1")),
+		"Invalid reader page context"
+	);
+	Ok(referer)
+}
+
+fn reader_image(doc: &Document) -> Result<String> {
+	let url = doc.select_first("img#gimg, img#fimg, img#readerImg")
+		.and_then(|el| image(&el))
+		.ok_or(error!("Reader page does not advertise an image"))?;
+	image_host(&url)?;
+	Ok(url)
+}
+
+fn page_extension(value: &str) -> Option<&'static str> {
+	match value.split(',').next()? {
+		"j" => Some("jpg"),
+		"p" => Some("png"),
+		"w" => Some("webp"),
+		"g" => Some("gif"),
+		"b" => Some("bmp"),
+		_ => None,
+	}
+}
+
+// A script can contain unrelated JSON calls, extra space or JSON.parse instead.
+// Decode string literals only; never execute arbitrary site JavaScript.
+fn manifest_candidate(tail: &str) -> Option<serde_json::Value> {
+	let tail = tail.trim_start().strip_prefix('(')?.trim_start();
+	let quote = *tail.as_bytes().first()?;
+	if quote != b'\'' && quote != b'"' { return None; }
+	let mut escaped = false;
+	for (i, b) in tail.bytes().enumerate().skip(1) {
+		if escaped { escaped = false; continue; }
+		if b == b'\\' { escaped = true; continue; }
+		if b != quote { continue; }
+		if !tail[i + 1..].trim_start().starts_with(')') { return None; }
+		return if quote == b'"' {
+			let raw: String = serde_json::from_str(&tail[..=i]).ok()?;
+			serde_json::from_str(&raw).ok()
+		} else {
+			serde_json::from_str(&tail[1..i]).ok()
+		};
+	}
+	None
+}
+
+fn validated_manifest(doc: &Document, count: usize) -> Result<Vec<&'static str>> {
+	let mut found = None;
+	if let Some(scripts) = doc.select("script") {
+		for script in scripts.filter_map(|el| el.html()) {
+			for marker in ["$.parseJSON", "JSON.parse"] {
+				for (i, matched) in script.match_indices(marker) {
+					let tail = &script[i + matched.len()..];
+					let Some(value) = manifest_candidate(tail) else { continue; };
+					let Some(map) = value.as_object() else { continue; };
+					if map.len() != count { continue; }
+					let Some(exts) = (1..=count).map(|n| {
+						page_extension(map.get(&n.to_string())?.as_str()?)
+					}).collect::<Option<Vec<_>>>() else { continue; };
+					if found.as_ref().is_some_and(|previous| previous != &exts) {
+						bail!("Conflicting reader manifests");
+					}
+					found = Some(exts);
+				}
+			}
+		}
+	}
+	found.ok_or(error!("Missing or incomplete reader manifest"))
+}
+
+fn parse_manifest_pages(doc: &Document, gallery_id: &str, count: usize) -> Result<Vec<Page>> {
 	let id = input(doc, "load_id")?;
 	let dir = input(doc, "load_dir")?;
 	ensure!(
-		id.bytes().all(|b| b.is_ascii_digit())
-			&& dir.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
+		numeric(&id) && dir.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'),
 		"Invalid image path"
 	);
 	let host = if let Ok(server) = input(doc, "load_server") {
-		ensure!(server.bytes().all(|b| b.is_ascii_digit()), "Invalid server");
+		ensure!(numeric(&server), "Invalid server");
 		format!("m{server}.{}", BASE_URL.trim_start_matches("https://"))
 	} else {
-		let cover = doc
-			.select_first(".cover img, .left_cover img")
-			.and_then(|e| image(&e))
-			.ok_or(error!("Missing image server"))?;
-		let host = cover
-			.strip_prefix("https://")
-			.and_then(|v| v.split('/').next())
-			.ok_or(error!("Invalid image server"))?;
-		let domain = BASE_URL.trim_start_matches("https://");
-		ensure!(
-			host == domain || host.ends_with(&format!(".{domain}")),
-			"Unexpected image server"
-		);
-		host.to_string()
+		let cover = doc.select_first(".cover img, .left_cover img")
+			.and_then(|el| image(&el)).ok_or(error!("Missing image server"))?;
+		image_host(&cover)?.to_string()
 	};
-	let script = doc
-		.select("script")
-		.and_then(|els| {
-			els.filter_map(|e| e.html())
-				.find(|s| s.contains("$.parseJSON('"))
-		})
-		.ok_or(error!(
-			"Reader manifest missing; thumbnail guessing is unsupported"
-		))?;
-	let raw = script
-		.split("$.parseJSON('")
-		.nth(1)
-		.and_then(|s| s.split("');").next())
-		.ok_or(error!("Invalid reader manifest"))?;
-	let map: serde_json::Value =
-		serde_json::from_str(raw).map_err(|_| error!("Invalid reader JSON"))?;
-	let map = map.as_object().ok_or(error!("Invalid reader map"))?;
-	let count = input(doc, "load_pages")?
-		.parse::<usize>()
-		.map_err(|_| error!("Invalid page count"))?;
-	ensure!(
-		count > 0 && count <= 10000 && map.len() == count,
-		"Incomplete reader manifest"
-	);
-	let mut pages = Vec::with_capacity(count);
-	for n in 1..=count {
-		let value = map
-			.get(&n.to_string())
-			.and_then(|v| v.as_str())
-			.ok_or(error!("Noncontiguous page manifest"))?;
-		let ext = match value.split(',').next().unwrap_or("") {
-			"j" => "jpg",
-			"p" => "png",
-			"w" => "webp",
-			"g" => "gif",
-			"b" => "bmp",
-			_ => bail!("Unknown page format"),
-		};
-		pages.push(Page {
-			content: PageContent::url_context(
-				format!("https://{host}/{dir}/{id}/{n}.{ext}"),
-				page_context.clone(),
-			),
-			has_description: true,
-			..Default::default()
-		});
+	let exts = validated_manifest(doc, count)?;
+	let mut page_context = PageContext::new();
+	page_context.insert("url".into(), format!("{BASE_URL}/gallery/{gallery_id}/"));
+	Ok(exts.into_iter().enumerate().map(|(i, ext)| Page {
+		content: PageContent::url_context(
+			format!("https://{host}/{dir}/{id}/{}.{ext}", i + 1),
+			page_context.clone(),
+		),
+		has_description: true,
+		..Default::default()
+	}).collect())
+}
+
+// The fallback requires both a valid bounded page count and an explicitly
+// advertised first reader page for the requested gallery. Resolve its actual
+// image in get_image_request, one page at a time; don't guess CDN filenames.
+fn parse_reader_pages(doc: &Document, gallery_id: &str, count: usize) -> Result<Vec<Page>> {
+	if let Ok(id) = input(doc, "gallery_id") {
+		ensure!(id == gallery_id, "Reader gallery mismatch");
 	}
-	Ok(pages)
+	let confirmed = doc.select("a[href]").is_some_and(|links| {
+		links.filter_map(|link| link.attr("href"))
+			.any(|href| reader_parts(&href) == Some((gallery_id, 1)))
+	});
+	ensure!(confirmed, "No verified reader page link");
+	let mut context = PageContext::new();
+	context.insert("url".into(), format!("{BASE_URL}/gallery/{gallery_id}/"));
+	context.insert("reader".into(), "1".into());
+	Ok((1..=count).map(|n| Page {
+		content: PageContent::url_context(
+			format!("{BASE_URL}/g/{gallery_id}/{n}/"),
+			context.clone(),
+		),
+		has_description: true,
+		..Default::default()
+	}).collect())
+}
+
+fn parse_pages(doc: &Document, gallery_id: &str) -> Result<Vec<Page>> {
+	ensure!(numeric(gallery_id), "Invalid gallery key");
+	let count = page_count(doc)?;
+	// Fast path remains unchanged for a complete manifest.
+	match parse_manifest_pages(doc, gallery_id, count) {
+		Ok(pages) => Ok(pages),
+		Err(error) => {
+			match parse_reader_pages(doc, gallery_id, count) {
+				Ok(pages) => {
+					aidoku::println!("[PanelNest reader] manifest unavailable; using verified reader links ({} pages)", count);
+					Ok(pages)
+				}
+				Err(_) => {
+					aidoku::println!("[PanelNest reader] manifest and reader link unavailable");
+					Err(error)
+				}
+			}
+		}
+	}
+}
+
+// Check HTTP before treating a denial or error page as gallery/reader HTML.
+fn checked_reader_document(url: String, referer: Option<&str>) -> Result<Document> {
+	let mut request = site_get(url.clone())?;
+	if let Some(referer) = referer { request = request.header("Referer", referer); }
+	let response = request.send()?;
+	let status = response.status_code();
+	if !(200..300).contains(&status) {
+		aidoku::println!("[PanelNest reader] HTTP {}", status);
+		bail!("Reader HTTP {status}");
+	}
+	if let Some(content_type) = response.get_header("Content-Type") {
+		ensure!(
+			content_type.to_ascii_lowercase().starts_with("text/html")
+				|| content_type.to_ascii_lowercase().starts_with("application/xhtml+xml"),
+			"Unexpected reader response type"
+		);
+	}
+	if let Some(final_url) = response.get_url() {
+		// A redirect may add a trailing slash but must not change the canonical
+		// gallery/reader identity or leave the configured site.
+		ensure!(final_url.trim_end_matches('/') == url.trim_end_matches('/'), "Unexpected reader redirect");
+	}
+	Ok(response.get_html()?)
 }
 impl PageDescriptionProvider for GallerySource {
 	fn get_page_description(&self, page: Page) -> Result<String> {
 		let PageContent::Url(url, _) = page.content else {
 			return Err(error!("Page does not contain an image URL"));
 		};
+		if let Some((_, page)) = reader_parts(&url) {
+			return Ok(format!("Page {page}"));
+		}
 		let filename = url.rsplit('/').next().unwrap_or_default();
 		let (number, extension) = filename
 			.split_once('.')
@@ -1308,7 +1461,7 @@ impl Source for GallerySource {
 			return Ok(pages);
 		}
 		let pages = parse_pages(
-			&site_get(format!("{BASE_URL}/gallery/{}/", chapter.key))?.html()?,
+			&checked_reader_document(format!("{BASE_URL}/gallery/{}/", chapter.key), None)?,
 			&chapter.key,
 		)?;
 		self.pages.remember_pages(chapter.key, current_date(), &pages);
@@ -1317,14 +1470,16 @@ impl Source for GallerySource {
 }
 impl ImageRequestProvider for GallerySource {
 	fn get_image_request(&self, url: String, context: Option<PageContext>) -> Result<Request> {
-		let domain = BASE_URL.trim_start_matches("https://");
-		let image_host = url
-			.strip_prefix("https://")
-			.and_then(|value| value.split_once('/').map(|(host, _)| host))
-			.ok_or(error!("Invalid image URL"))?;
+		image_host(&url)?;
+		if reader_parts(&url).is_some() {
+			let referer = reader_referer(&url, context.as_ref())?;
+			let doc = checked_reader_document(url.clone(), Some(&referer))?;
+			let resolved = reader_image(&doc)?;
+			return Ok(site_get(resolved)?.header("Referer", &url));
+		}
 		ensure!(
-			image_host == domain || image_host.ends_with(&format!(".{domain}")),
-			"Unexpected image host"
+			!context.as_ref().is_some_and(|ctx| ctx.contains_key("reader")),
+			"Invalid reader page URL"
 		);
 		let referer = match context {
 			Some(context) => context

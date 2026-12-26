@@ -798,7 +798,7 @@ fn manifest_preserves_identity_and_matches_discovery() {
 		serde_json::from_str(include_str!("../res/source.json")).unwrap();
 	assert_eq!(manifest["info"]["contentRating"], 2);
 	assert_eq!(manifest["info"]["languages"][0], "multi");
-	assert_eq!(manifest["info"]["version"], 40);
+	assert_eq!(manifest["info"]["version"], 41);
 	assert_eq!(manifest["config"]["supportsAuthorSearch"], true);
 	assert_eq!(manifest["config"]["supportsArtistSearch"], true);
 	assert!(
@@ -1082,4 +1082,116 @@ fn home_keeps_each_sidebar_ranking_available_on_demand() {
 		assert!(matches!(&link.value, Some(aidoku::LinkValue::Listing(listing)) if listing.id == id));
 		assert_eq!(sidebar_type(id), Some(category));
 	}
+}
+
+#[aidoku_test]
+fn reader_manifest_skips_unrelated_json_and_accepts_whitespace() {
+	let doc = Html::parse_with_url(
+		r#"<input id="load_id" value="81"><input id="load_dir" value="001"><input id="load_server" value="2"><input id="load_pages" value="2">
+		<script>var settings=$.parseJSON('{"foo":"bar"}');</script>
+		<script>var images = $.parseJSON ( '{"2":"w,10,20","1":"p,30,40"}' );</script>"#,
+		BASE_URL,
+	).unwrap();
+	let pages = parse_pages(&doc, "81").unwrap();
+	assert_eq!(pages.len(), 2);
+	assert!(matches!(&pages[0].content, PageContent::Url(url, _) if url.ends_with("/1.png")));
+	assert!(matches!(&pages[1].content, PageContent::Url(url, _) if url.ends_with("/2.webp")));
+}
+
+#[aidoku_test]
+fn reader_manifest_accepts_escaped_json_string_and_rejects_conflict() {
+	let doc = Html::parse_with_url(
+		r#"<input id="load_id" value="81"><input id="load_dir" value="001"><input id="load_server" value="2"><input id="load_pages" value="2">
+		<script>var images = JSON.parse("{\"2\":\"w,10,20\",\"1\":\"p,30,40\"}");</script>"#,
+		BASE_URL,
+	).unwrap();
+	assert_eq!(parse_pages(&doc, "81").unwrap().len(), 2);
+	let conflict = Html::parse(
+		r#"<input id="load_pages" value="1"><script>$.parseJSON('{"1":"p,10,20"}'); $.parseJSON('{"1":"j,10,20"}');</script>"#
+	).unwrap();
+	assert!(validated_manifest(&conflict, 1).is_err());
+}
+
+#[aidoku_test]
+fn missing_manifest_falls_back_to_confirmed_reader_page_links() {
+	let doc = Html::parse_with_url(
+		r#"<input id="gallery_id" value="81"><input id="load_pages" value="3"><a href="/g/81/1/">Reader</a>"#,
+		BASE_URL,
+	).unwrap();
+	let pages = parse_pages(&doc, "81").unwrap();
+	assert_eq!(pages.len(), 3);
+	let source = GallerySource::default();
+	source.pages.remember_pages("81".into(), current_date(), &pages);
+	let actual = source.get_page_list(
+		Manga { key: "81".into(), ..Default::default() },
+		Chapter { key: "81".into(), ..Default::default() },
+	).unwrap();
+	assert_eq!(actual, pages);
+	for (i, page) in actual.into_iter().enumerate() {
+		let PageContent::Url(url, context) = &page.content else { panic!("missing reader URL") };
+		assert_eq!(url, &format!("{BASE_URL}/g/81/{}/", i + 1));
+		assert_eq!(reader_referer(url, context.as_ref()).unwrap(), format!("{BASE_URL}/gallery/81/"));
+		assert_eq!(source.get_page_description(page).unwrap(), format!("Page {}", i + 1));
+	}
+}
+
+#[aidoku_test]
+fn reader_fallback_rejects_unconfirmed_mismatched_and_excessive_routes() {
+	for markup in [
+		r#"<input id="load_pages" value="3"><a href="/g/82/1/">Wrong gallery</a>"#,
+		r#"<input id="gallery_id" value="82"><input id="load_pages" value="3"><a href="/g/81/1/">Inconsistent gallery</a>"#,
+		r#"<input id="load_pages" value="10001"><a href="/g/81/1/">Too many</a>"#,
+		r#"<input id="load_pages" value="3"><a href="https://evil.example/g/81/1/">External</a>"#,
+		r#"<input id="load_pages" value="3"><a href="/g/81/2/">No opening page</a>"#,
+		r#"<input id="load_pages" value="3"><img src="https://m2.hentaifox.com/001/81/1t.jpg">"#,
+		r#"<input id="load_pages" value="0"><a href="/g/81/1/">Zero</a>"#,
+		r#"<input id="load_pages" value="3"><span class="i_text pages">Pages: 4</span><a href="/g/81/1/">Conflicting count</a>"#,
+	] {
+		let doc = Html::parse_with_url(markup, BASE_URL).unwrap();
+		assert!(parse_pages(&doc, "81").is_err());
+	}
+	assert!(reader_referer(&format!("{BASE_URL}/g/81/1/"), None).is_err());
+	let mut context = PageContext::new();
+	context.insert("url".into(), format!("{BASE_URL}/gallery/82/"));
+	context.insert("reader".into(), "1".into());
+	assert!(reader_referer(&format!("{BASE_URL}/g/81/1/"), Some(&context)).is_err());
+	assert!(reader_parts("https://hentaifox.com.evil.example/g/81/1/").is_none());
+}
+
+#[aidoku_test]
+fn reader_image_uses_advertised_asset_and_rejects_untrusted_or_thumbnail_only() {
+	let doc = Html::parse_with_url(
+		r#"<img src="/thumb.jpg"><img id="gimg" data-src="https://m2.hentaifox.com/001/81/1.webp" src="/placeholder.png">"#,
+		BASE_URL,
+	).unwrap();
+	assert_eq!(reader_image(&doc).unwrap(), "https://m2.hentaifox.com/001/81/1.webp");
+	for markup in [
+		r#"<img src="/thumb.jpg">"#,
+		r#"<img id="gimg" src="https://evil.example/1.jpg">"#,
+		r#"<img id="gimg" src="https://evil.example@hentaifox.com/1.jpg">"#,
+	] {
+		assert!(reader_image(&Html::parse_with_url(markup, BASE_URL).unwrap()).is_err());
+	}
+}
+
+#[aidoku_test]
+fn complete_manifest_remains_preferred_over_reader_fallback() {
+	let doc = Html::parse_with_url(
+		r#"<input id="gallery_id" value="81"><input id="load_id" value="81"><input id="load_dir" value="001"><input id="load_server" value="2"><input id="load_pages" value="1">
+		<a href="/g/81/1/">Reader</a><script>$.parseJSON('{"1":"j,10,20"}');</script>"#,
+		BASE_URL,
+	).unwrap();
+	let pages = parse_pages(&doc, "81").unwrap();
+	assert!(matches!(&pages[0].content, PageContent::Url(url, context)
+		if url == "https://m2.hentaifox.com/001/81/1.jpg"
+		&& context.as_ref().is_some_and(|ctx| !ctx.contains_key("reader"))));
+}
+
+#[aidoku_test]
+fn reader_fallback_can_use_explicit_visible_page_count() {
+	let doc = Html::parse_with_url(
+		r#"<span class="i_text pages">Posted: 2 days ago</span><span class="i_text pages">Pages: 3</span><a href="/g/81/1">Reader</a>"#,
+		BASE_URL,
+	).unwrap();
+	assert_eq!(parse_pages(&doc, "81").unwrap().len(), 3);
 }
