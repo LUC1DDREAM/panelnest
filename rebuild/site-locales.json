@@ -40,7 +40,7 @@
     "report": "Report a problem",
     "request": "Request a source or feature",
     "helptext": "GitHub account required. Tell us which source and app version you use. Never include passwords, cookies or access tokens.",
-    "footer": "PanelNest is an independent project, not affiliated with Aidoku or the source websites. Icons are original independent artwork, not official source logos. Content belongs to its respective owners.",
+    "footer": "PanelNest is independent. Brands and logos belong to their respective owners.",
     "evidence": "Build report",
     "empty": "No sources in this catalog yet.",
     "language": "Language",
@@ -99,7 +99,13 @@
     "guide_site": "Source packages retrieve pages from independent websites. A site may be temporarily unavailable or change its layout. Refresh the source first, then report the source version, Aidoku version and error without sharing passwords, cookies or tokens.",
     "guide_legacy_title": "I already use an older PanelNest or my-aidoku-sources list",
     "guide_legacy": "Keep your current list URL; it continues to receive updates. Pull down in Aidoku's Browse tab, then install the source packages listed under Updates. Existing source IDs stay the same.",
-    "guide_catalog": "Browse all sources"
+    "guide_catalog": "Browse all sources",
+    "hero": "Sources for Aidoku",
+    "sub": "Six sources for manga, webtoons and doujinshi.",
+    "all": "All",
+    "close": "Close",
+    "link": "Copy link",
+    "age": "18+"
   },
   "de": {
     "native": "Deutsch",
@@ -142,7 +148,7 @@
     "report": "Problem melden",
     "request": "Quelle oder Funktion wünschen",
     "helptext": "GitHub-Konto erforderlich. Nenne Quelle und App-Version. Teile niemals Passwörter, Cookies oder Zugriffstoken.",
-    "footer": "PanelNest ist unabhängig und gehört weder zu Aidoku noch zu den Quell-Websites. Die Icons sind eigenständige Illustrationen, keine offiziellen Quellenlogos. Inhalte gehören ihren jeweiligen Rechteinhabern.",
+    "footer": "PanelNest ist unabhängig. Die Marken und Logos gehören ihren jeweiligen Inhabern.",
     "evidence": "Build-Bericht",
     "empty": "Dieser Katalog enthält noch keine Quellen.",
     "language": "Sprache",
@@ -201,7 +207,13 @@
     "guide_site": "Quellenpakete rufen Seiten unabhängiger Websites ab. Eine Website kann vorübergehend nicht erreichbar sein oder ihr Layout ändern. Aktualisiere zuerst die Quelle und melde dann Quellversion, Aidoku-Version und Fehlermeldung – ohne Passwörter, Cookies oder Tokens.",
     "guide_legacy_title": "Ich nutze bereits eine ältere PanelNest- oder my-aidoku-sources-Liste",
     "guide_legacy": "Behalte deine bisherige Listen-URL; sie erhält weiterhin Updates. Ziehe in Aidokus Bereich „Entdecken“ nach unten und installiere anschließend die im Abschnitt „Updates“ aufgeführten Quellenpakete. Bestehende Quellen-IDs bleiben gleich.",
-    "guide_catalog": "Alle Quellen ansehen"
+    "guide_catalog": "Alle Quellen ansehen",
+    "hero": "Quellen für Aidoku",
+    "sub": "Sechs Quellen für Manga, Webtoons und Doujinshi.",
+    "all": "Alle",
+    "close": "Schließen",
+    "link": "Link kopieren",
+    "age": "Ab 18"
   },
   "es": {
     "native": "Español",
@@ -244,7 +256,7 @@
     "report": "Comunicar un problema",
     "request": "Solicitar una fuente o función",
     "helptext": "Necesitas una cuenta de GitHub. Indica la fuente y la versión de la app. Nunca incluyas contraseñas, cookies ni tokens de acceso.",
-    "footer": "PanelNest es un proyecto independiente, sin afiliación con Aidoku ni con las webs de las fuentes. Los iconos son ilustraciones independientes, no logotipos oficiales. El contenido pertenece a sus respectivos propietarios.",
+    "footer": "PanelNest es independiente. Las marcas y los logotipos pertenecen a sus respectivos propietarios.",
     "evidence": "Informe de compilación",
     "empty": "Este catálogo aún no tiene fuentes.",
     "language": "Idioma",
@@ -303,7 +315,13 @@
     "guide_site": "Los paquetes consultan páginas de sitios web independientes. Un sitio puede no estar disponible temporalmente o cambiar su diseño. Actualiza la fuente y después informa de su versión, la versión de Aidoku y el error; no compartas contraseñas, cookies ni tokens.",
     "guide_legacy_title": "Ya uso una lista antigua de PanelNest o my-aidoku-sources",
     "guide_legacy": "Conserva la URL actual de la lista; seguirá recibiendo actualizaciones. Desliza hacia abajo en Explorar de Aidoku e instala los paquetes indicados en Actualizaciones. Los ID de las fuentes existentes no cambian.",
-    "guide_catalog": "Ver todas las fuentes"
+    "guide_catalog": "Ver todas las fuentes",
+    "hero": "Fuentes para Aidoku",
+    "sub": "Seis fuentes de manga, webtoons y doujinshi.",
+    "all": "Todas",
+    "close": "Cerrar",
+    "link": "Copiar enlace",
+    "age": "18+"
   },
   "fr": {
     "native": "Français",
@@ -346,7 +364,7 @@
     "report": "Signaler un problème",
     "request": "Demander une source ou une fonction",
     "helptext": "Un compte GitHub est nécessaire. Indiquez la source et la version de l’app. Ne partagez jamais de mots de passe, cookies ou jetons d’accès.",
-    "footer": "PanelNest est indépendant, sans affiliation avec Aidoku ni avec les sites des sources. Les icônes sont des créations indépendantes, pas des logos officiels. Les contenus appartiennent à leurs propriétaires respectifs.",
+    "footer": "PanelNest est indépendant. Les marques et logos appartiennent à leurs propriétaires respectifs.",
     "evidence": "Rapport de compilation",
     "empty": "Ce catalogue ne contient pas encore de sources.",
     "language": "Langue",
@@ -405,7 +423,13 @@
     "guide_site": "Les sources consultent des pages de sites indépendants. Un site peut être temporairement indisponible ou modifier sa mise en page. Actualisez d’abord la source, puis indiquez sa version, la version d’Aidoku et l’erreur sans partager de mot de passe, cookie ou jeton.",
     "guide_legacy_title": "J’utilise déjà une ancienne liste PanelNest ou my-aidoku-sources",
     "guide_legacy": "Conservez l’URL actuelle de la liste : elle continuera à recevoir les mises à jour. Faites glisser vers le bas dans Parcourir, puis installez les sources indiquées dans Mises à jour. Les identifiants des sources existantes ne changent pas.",
-    "guide_catalog": "Parcourir toutes les sources"
+    "guide_catalog": "Parcourir toutes les sources",
+    "hero": "Sources pour Aidoku",
+    "sub": "Six sources de mangas, webtoons et doujinshi.",
+    "all": "Tout",
+    "close": "Fermer",
+    "link": "Copier le lien",
+    "age": "18+"
   },
   "pt": {
     "native": "Português",
@@ -448,7 +472,7 @@
     "report": "Relatar um problema",
     "request": "Pedir uma fonte ou função",
     "helptext": "É necessário ter uma conta no GitHub. Informe a fonte e a versão do app. Nunca inclua senhas, cookies ou tokens de acesso.",
-    "footer": "PanelNest é um projeto independente, sem afiliação ao Aidoku ou aos sites das fontes. Os ícones são ilustrações independentes, não logotipos oficiais. O conteúdo pertence aos respectivos proprietários.",
+    "footer": "PanelNest é independente. As marcas e os logótipos pertencem aos respetivos proprietários.",
     "evidence": "Relatório de compilação",
     "empty": "Este catálogo ainda não tem fontes.",
     "language": "Idioma",
@@ -507,6 +531,12 @@
     "guide_site": "Os pacotes consultam páginas de sites independentes. Um site pode ficar indisponível temporariamente ou mudar de layout. Atualize a fonte e informe a versão dela, a versão do Aidoku e o erro, sem compartilhar senhas, cookies ou tokens.",
     "guide_legacy_title": "Já uso uma lista antiga do PanelNest ou my-aidoku-sources",
     "guide_legacy": "Mantenha a URL atual da lista; ela continuará recebendo atualizações. Puxe para baixo em Explorar no Aidoku e instale os pacotes listados em Atualizações. Os IDs das fontes existentes não mudam.",
-    "guide_catalog": "Explorar todas as fontes"
+    "guide_catalog": "Explorar todas as fontes",
+    "hero": "Fontes para Aidoku",
+    "sub": "Seis fontes de mangá, webtoons e doujinshi.",
+    "all": "Todas",
+    "close": "Fechar",
+    "link": "Copiar link",
+    "age": "18+"
   }
 }

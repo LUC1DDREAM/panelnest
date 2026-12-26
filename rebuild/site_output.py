@@ -16,9 +16,50 @@ FEATURE_LABELS = ('search', 'details', 'chapters', 'pages', 'home', 'listings',
                   'alternate-covers', 'page-descriptions', 'web-login', 'migration', 'notifications')
 
 
+LOGOS = {
+    'en.luc1d-asurascans': 'asurascans.png',
+    'en.luc1d-weebcentral': 'weebcentral.svg',
+    'multi.luc1d-webtoon': 'webtoon.png',
+    'multi.luc1d-hentaifox': 'hentaifox.svg',
+    'multi.luc1d-imhentai': 'imhentai.svg',
+    'multi.luc1d-nhentai': 'nhentai.svg',
+}
+
+SYMBOLS = """<svg class="defs" xmlns="http://www.w3.org/2000/svg"><defs>
+<symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 9h18M3 15h18"/></symbol>
+<symbol id="moon" viewBox="0 0 24 24"><path d="M21 14A9.5 9.5 0 0 1 10 3a9.5 9.5 0 1 0 11 11Z"/></symbol>
+<symbol id="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4.5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></symbol>
+<symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="3"/><path d="M15 5V4Q15 2 12 2H6Q3 2 3 5V13Q3 16 6 16"/></symbol>
+<symbol id="arrow" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+<symbol id="plus" viewBox="0 0 24 24"><path d="M12 4v16M4 12h16"/></symbol>
+<symbol id="tick" viewBox="0 0 24 24"><path d="M3 12l6 6L21 6"/></symbol>
+</defs></svg>"""
+
+
+def glyph(name):
+    return f'<svg aria-hidden="true"><use href="#{name}"/></svg>'
+
+
+def header(prefix, locale_path, languages, t):
+    return f'''{SYMBOLS}
+<header><div class="wrap bar">
+<a class="brand" href="{locale_path}"><img src="{prefix}assets/mark.svg" width="34" height="34" alt="">PanelNest</a>
+<nav aria-label="{t['sources']}"><a href="{locale_path}#sources">{t['sources']}</a><a href="{locale_path}#setup">{t['guide']}</a><a href="{locale_path}#help">{t['help']}</a></nav>
+<div class="utils"><details class="languages"><summary>{glyph('globe')}{t['native']}<svg class="down" aria-hidden="true"><use href="#arrow"/></svg></summary><nav aria-label="{t['language']}">{languages}</nav></details>
+<button id="theme-toggle" data-light="{t['light_mode']}" data-dark="{t['dark_mode']}" hidden>{glyph('moon')}<span class="sr"></span></button></div>
+</div></header>'''
+
+
+def footer(prefix, locale_path, repository, t):
+    return f'''<footer><a class="brand" href="{locale_path}"><img src="{prefix}assets/mark.svg" width="28" alt="">PanelNest</a>
+<div><p>{t['footer']}</p><p>{t['privacy']}</p><a href="{locale_path}guides/add-aidoku-source-list/">{t['source_guide']}</a> · <a href="{prefix}experimental/build-report.json">{t['evidence']}</a></div>
+<a href="https://github.com/{repository}">GitHub ↗</a></footer>'''
+
+
 def render(root, base, repository):
     catalog = json.loads((root/'experimental/index.json').read_text(encoding='utf-8'))
-    sources = catalog['sources']
+    order = {key: i for i, key in enumerate(LOGOS)}
+    sources = sorted(catalog['sources'], key=lambda row: order.get(row['id'], len(order)))
     list_url = base+'index.min.json'
     import_url = 'https://aidoku.app/add-source-list/?url='+quote(list_url, safe='')
     prefix = urlparse(base).path
@@ -41,9 +82,15 @@ def render(root, base, repository):
             # Catalog assets must stay local, including in fixtures and future builds.
             if icon and (urlparse(icon).scheme or icon.startswith('/') or '..' in Path(icon).parts):
                 raise ValueError('Source icon must be a local catalog asset')
-            image = f'<img src="{prefix}experimental/{esc(icon)}" alt="" width="64" height="64" loading="lazy">' if icon else ''
-            labels = ' · '.join(t['english'] if code=='en' else t['multi'] if code=='multi' else esc(code) for code in item.get('languages',[]))
-            adult = f'<span class="adult">{t["adult"]}</span>' if item.get('contentRating')==2 else ''
+            logo = LOGOS.get(item['id'])
+            src = assets+'logos/'+logo if logo else prefix+'experimental/'+esc(icon or '')
+            image = f'<img src="{src}" alt="" width="62" height="62">' if logo or icon else ''
+            name = name.removesuffix(' [PN]')
+            codes = item.get('languages', [])
+            multiple = 'multi' in codes or len(codes) > 1
+            language = t['multi'] if multiple else t['english'] if codes == ['en'] else esc(', '.join(codes))
+            filters = ' '.join(k for k, show in [('en','en' in codes), ('multi',multiple)] if show)
+            adult = f'<b title="{t["adult"]}">18+</b>' if item.get('contentRating')==2 else ''
             implemented = set(item.get('features', ()))
             feature_labels = [t['feature_' + key] for key in FEATURE_LABELS if key in implemented]
             feature_text = ' · '.join(feature_labels)
@@ -58,16 +105,14 @@ def render(root, base, repository):
             limitation_text = (f'<p class="limitations">{esc(str(limitations))}</p>'
                                if limitations else '')
             source_path = locale_path+'sources/'+quote(str(item['id']), safe='-._')+'/'
-            cards.append(
-                f'<article class="source-card" id="source-{esc(item["id"])}">'
-                f'<div class="source-top">{image}<div class="source-title"><h3><a href="{source_path}">{name}</a></h3>'
-                f'<p class="meta">{labels}</p></div></div>'
-                f'<div class="source-bottom"><span class="version">{t["version"]} {esc(str(item.get("version", "")))}</span>{adult}</div>'
-                f'<details class="source-details"><summary>{t["card_details"]}</summary>'
-                f'<div class="source-detail-content">{capabilities}{discovery}{limitation_text}</div></details></article>'
-            )
+            cards.append(f'''<article class="source-card" id="source-{esc(item['id'])}" data-langs="{filters}">
+<a class="card" href="{source_path}">{image}<div><h3>{name}{adult}</h3>
+<p class="meta">{language}<i>·</i>v{esc(str(item.get("version","")))}</p></div>{glyph('arrow')}</a>
+<template>{image}<h2 id="modalHeading">{name}{adult}</h2><p>{t['version']} {esc(str(item.get("version","")))} · {language}</p>
+<h3>{t['source_features']}</h3>{capabilities}{discovery}{limitation_text}<a href="{source_path}">{t['card_details']} ↗</a></template>
+</article>''')
         steps = ''.join(f'<li><h3>{t[f"step{i}"]}</h3><p>{t[f"body{i}"]}</p>'+('<a href="https://aidoku.app/">aidoku.app ↗</a>' if i==1 else '')+'</li>' for i in range(1,4))
-        faq = ''.join(f'<details><summary>{t[f"q{i}"]}</summary><p>{t[f"a{i}"]}</p></details>' for i in range(1,5))
+        faq = ''.join(f'<details><summary>{t[f"q{i}"]}{glyph("plus")}</summary><p>{t[f"a{i}"]}</p></details>' for i in range(1,5))
         schema = json.dumps({'@context':'https://schema.org','@graph':[
             {'@type':'WebSite','@id':base+'#website','name':'PanelNest','url':base,'inLanguage':list(LOCALES)},
             {'@type':'CollectionPage','@id':canonical+'#webpage','url':canonical,
@@ -81,19 +126,33 @@ def render(root, base, repository):
         html = f'''<!doctype html>
 <html lang="{lang}" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="google-site-verification" content="WWwPJxNyRoW9NBZ3JSonNBXYxp76m_qN3I87ieOerE8" />
-<title>{t['title']}</title><meta name="description" content="{t['description']}"><meta name="theme-color" content="#0d1423">
+<title>{t['title']}</title><meta name="description" content="{t['description']}"><meta name="theme-color" content="#101723">
 <link rel="canonical" href="{canonical}">{alternates}
 <meta property="og:type" content="website"><meta property="og:site_name" content="PanelNest"><meta property="og:title" content="{t['title']}"><meta property="og:description" content="{t['description']}"><meta property="og:url" content="{canonical}"><meta property="og:image" content="{base}assets/social.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="PanelNest">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{t['title']}"><meta name="twitter:description" content="{t['description']}"><meta name="twitter:image" content="{base}assets/social.png">
 <link rel="icon" href="{assets}mark.svg" type="image/svg+xml"><script src="{assets}theme.js"></script><link rel="stylesheet" href="{assets}site.css"><script src="{assets}site.js" defer></script><script type="application/ld+json">{schema}</script></head>
 <body data-base="{prefix}" data-auto-language="{str(route in ('','experimental/')).lower()}"><a class="skip" href="#main">{t['skip']}</a>
-<header class="wrap"><a class="brand" href="{locale_path}"><img src="{assets}mark.svg" width="40" height="40" alt="">PanelNest<span class="brand-dot" aria-hidden="true">.</span></a><nav aria-label="{t['sources']}"><a href="#sources">{t['sources']}</a><a href="#setup">{t['guide']}</a><a href="#help">{t['help']}</a></nav><details class="languages"><summary>{t['native']} <span aria-hidden="true">⌄</span></summary><nav aria-label="{t['language']}">{languages}</nav></details><button id="theme-toggle" class="theme-toggle" data-light="{t['light_mode']}" data-dark="{t['dark_mode']}" hidden>{t['light_mode']}</button></header>
-<main id="main" class="wrap"><section class="hero" aria-labelledby="headline"><div><p class="eyebrow">{t['eyebrow']}</p><h1 id="headline">{t['headline'].replace(chr(10),'<br>')}</h1><p class="intro">{t['intro']}</p><div class="actions"><a class="button primary" id="import-list" href="{import_url}">{t['add']} <span aria-hidden="true">↗</span></a><a class="button secondary" href="#setup">{t['guide']} <span aria-hidden="true">↓</span></a></div><p class="prereq">{t['prereq']}</p></div><aside class="list-note"><img class="hero-mark" src="{assets}mark.svg" alt="" width="104" height="104"><p class="eyebrow">PanelNest / Aidoku</p><h2>{t['list_label']}</h2><p>{t['notice']}</p><a href="{prefix}experimental/build-report.json">{t['evidence']} ↗</a></aside></section>
-<section id="sources" class="catalog"><div class="section-heading"><h2>{t['catalog']} <span class="count">{len(sources):02d}</span></h2><p>{t['catalogintro']}</p></div><div class="source-grid">{''.join(cards) or '<p>'+t['empty']+'</p>'}</div></section>
-<section id="setup" class="setup"><div class="section-heading"><h2>{t['guide']}</h2><span class="eyebrow">iPhone &amp; iPad</span></div><ol class="steps">{steps}</ol><div class="manual"><div><h3>{t['manual']}</h3><code id="list-url" tabindex="0">{list_url}</code></div><button class="button secondary" id="copy-url" data-success="{t['copied']}" data-failure="{t['copyfail']}" hidden>{t['copy']}</button><p id="copy-status" role="status" aria-live="polite"></p></div><p class="subpage-link"><a href="{guide_path}">{t['source_guide']} →</a></p></section>
-<section id="faq" class="faq" aria-labelledby="faq-title"><h2 id="faq-title">{t["faq_title"]}</h2>{faq}</section>
-<section id="help" class="help"><div><h2>{t['help']}</h2><p>{t['helptext']}</p></div><div class="help-links"><a href="https://github.com/{repository}/issues/new?template=bug-report.yml">{t['report']} <span aria-hidden="true">↗</span></a><a href="https://github.com/{repository}/issues/new?template=source-request.yml">{t['request']} <span aria-hidden="true">↗</span></a></div></section></main>
-<footer class="wrap"><a class="brand" href="{locale_path}">PanelNest.</a><div><p>{t['footer']}</p><p>{t['privacy']}</p><a href="{guide_path}">{t['source_guide']}</a> · <a href="https://github.com/{repository}">GitHub ↗</a></div></footer></body></html>'''
+{header(prefix,locale_path,languages,t)}
+<main id="main">
+<section class="hero"><div class="scene"><img src="{assets}landscape.svg" alt="" fetchpriority="high"></div>
+<div class="center"><img src="{assets}mark.svg" width="90" height="90" class="hero-icon" alt="">
+<h1>{t['hero']}</h1><p class="intro">{t['sub']}</p>
+<div class="actions"><a class="button primary" id="import-list" href="{import_url}">{glyph('plus')}{t['add']}</a>
+<button id="copy-url" hidden>{glyph('copy')}<span>{t['link']}</span></button></div></div></section>
+<div class="wrap">
+<section id="sources"><div class="row"><h2>{t['sources']}<small id="count" aria-live="polite">{len(sources)}</small></h2>
+<div class="switch" role="group" aria-label="{t['language']}" hidden><button data-filter="all" aria-pressed="true">{t['all']}</button><button data-filter="en" aria-pressed="false">{t['english']}</button><button data-filter="multi" aria-pressed="false">{t['multi']}</button></div></div>
+<div class="grid" id="cards">{''.join(cards) or '<p>'+t['empty']+'</p>'}</div></section>
+<section id="setup"><h2>{t['guide']}</h2><ol class="grid steps">{steps}</ol>
+<div class="manual"><span>{t['manual']}</span><code tabindex="0" id="list-url">{list_url}</code>
+<button id="copy2" hidden>{t['copy']}</button></div>
+<p id="copy-status" role="status" data-success="{t['copied']}" data-failure="{t['copyfail']}"></p>
+<p class="note">{t['prereq']} <a href="{guide_path}">{t['source_guide']} →</a></p></section>
+<section id="help"><h2 id="faq-title">{t['faq_title']}</h2><div id="faq">{faq}</div><p class="list-note">{t['notice']}</p>
+<div class="links"><a href="https://github.com/{repository}/issues/new?template=bug-report.yml">{t['report']}</a><a href="https://github.com/{repository}/issues/new?template=source-request.yml">{t['request']}</a></div><p class="note">{t['helptext']}</p></section>
+{footer(prefix,locale_path,repository,t)}</div></main>
+<dialog aria-labelledby="modalHeading"><button id="dismiss" aria-label="{t['close']}">{glyph('plus')}</button><div id="detail"></div></dialog>
+</body></html>'''
         destination = root/route/'index.html'
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(html, encoding='utf-8')
@@ -119,15 +178,15 @@ def render(root, base, repository):
         )
         html = f'''<!doctype html>
 <html lang="{lang}" data-theme="dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="google-site-verification" content="WWwPJxNyRoW9NBZ3JSonNBXYxp76m_qN3I87ieOerE8"><meta name="theme-color" content="#0d1423">
+<meta name="google-site-verification" content="WWwPJxNyRoW9NBZ3JSonNBXYxp76m_qN3I87ieOerE8"><meta name="theme-color" content="#101723">
 <title>{esc(title)}</title><meta name="description" content="{esc(description)}"><link rel="canonical" href="{canonical}">{alternates}
 <meta property="og:type" content="website"><meta property="og:site_name" content="PanelNest"><meta property="og:title" content="{esc(title)}"><meta property="og:description" content="{esc(description)}"><meta property="og:url" content="{canonical}"><meta property="og:image" content="{base}assets/social.png"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="PanelNest">
 <meta name="twitter:card" content="summary_large_image"><meta name="twitter:title" content="{esc(title)}"><meta name="twitter:description" content="{esc(description)}"><meta name="twitter:image" content="{base}assets/social.png">
 <link rel="icon" href="{prefix}assets/mark.svg" type="image/svg+xml"><script src="{prefix}assets/theme.js"></script><link rel="stylesheet" href="{prefix}assets/site.css"><script src="{prefix}assets/site.js" defer></script><script type="application/ld+json">{schema_text}</script></head>
 <body data-base="{prefix}" data-auto-language="false"><a class="skip" href="#main">{t['skip']}</a>
-<header class="wrap"><a class="brand" href="{locale_path}"><img src="{prefix}assets/mark.svg" width="40" height="40" alt="">PanelNest<span class="brand-dot" aria-hidden="true">.</span></a><nav aria-label="{t['sources']}"><a href="{locale_path}#sources">{t['sources']}</a><a href="{locale_path}#setup">{t['guide']}</a><a href="{locale_path}#help">{t['help']}</a></nav><details class="languages"><summary>{t['native']} <span aria-hidden="true">⌄</span></summary><nav aria-label="{t['language']}">{languages}</nav></details><button id="theme-toggle" class="theme-toggle" data-light="{t['light_mode']}" data-dark="{t['dark_mode']}" hidden>{t['light_mode']}</button></header>
+{header(prefix,locale_path,languages,t)}
 <main id="main" class="wrap"><nav class="breadcrumbs" aria-label="Breadcrumb">{breadcrumb_html}</nav><article class="seo-page">{content}</article></main>
-<footer class="wrap"><a class="brand" href="{locale_path}">PanelNest.</a><div><p>{t['footer']}</p><p>{t['privacy']}</p><a href="{locale_path}guides/add-aidoku-source-list/">{t['source_guide']}</a> · <a href="https://github.com/{repository}">GitHub ↗</a></div></footer></body></html>'''
+<div class="wrap">{footer(prefix,locale_path,repository,t)}</div></body></html>'''
         destination = root/route/'index.html'
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(html, encoding='utf-8')
@@ -188,7 +247,9 @@ def render(root, base, repository):
             if parsed_site.scheme == 'https' and parsed_site.netloc:
                 website_link = f'<a class="button secondary" href="{esc(site_url)}">{t["source_website"].format(name=source_name_html)} ↗</a>'
             repo_url = f'https://github.com/{repository}/tree/main/rust/{source_slug}'
-            source_content = f'''<p class="eyebrow">{source_eyebrow}</p><h1>{source_heading}</h1><p class="intro">{esc(LOCALES[lang]['source_intro'].format(name=display_name,site=site_name))}</p>
+            logo = LOGOS.get(source_id)
+            source_icon = f'<img class="detail-logo" src="{assets}logos/{logo}" alt="" width="76" height="76">' if logo else ''
+            source_content = f'''{source_icon}<p class="eyebrow">{source_eyebrow}</p><h1>{source_heading}</h1><p class="intro">{esc(LOCALES[lang]['source_intro'].format(name=display_name,site=site_name))}</p>
 <div class="actions"><a class="button primary" href="{import_url}">{t['source_add']} ↗</a><a class="button secondary" href="{prefix}{locale_path}guides/add-aidoku-source-list/">{t['source_guide']}</a>{website_link}</div>
 <div class="detail-facts"><p><strong>{t['source_version']}:</strong> {esc(str(item.get('version','')))}</p><p><strong>{t['source_languages']}:</strong> {language_text}</p></div>
 <section class="guide-section"><h2>{t['source_features']}</h2><ul class="detail-list">{feature_html}</ul></section>

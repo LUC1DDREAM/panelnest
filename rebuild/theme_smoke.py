@@ -20,7 +20,7 @@ with sync_playwright() as p:
                 toggle.focus();assert toggle.evaluate('(el)=>el===document.activeElement')
                 page.keyboard.press(key)
                 assert page.locator('html').get_attribute('data-theme')==mode
-                assert toggle.get_attribute('aria-label')==toggle.inner_text()
+                assert toggle.get_attribute('aria-label')==toggle.locator('span').text_content()
                 assert page.evaluate('localStorage.getItem("panelnest.theme")')==mode
                 assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
                 # At first animation frame, saved preference is already applied.
@@ -32,7 +32,7 @@ with sync_playwright() as p:
                 ratios=page.evaluate('''() => {
                   function rgb(s){return (s.match(/[\\d.]+/g)||[]).map(Number)}
                   function lum(c){return c.slice(0,3).map(v=>{v/=255;return v<=.04045?v/12.92:((v+.055)/1.055)**2.4}).reduce((a,v,i)=>a+v*[.2126,.7152,.0722][i],0)}
-                  return ['body','.intro','.source-card p','.source-card h3','.manual','.list-note','footer','.button.primary','#theme-toggle'].map(sel=>{
+                  return ['body','.intro','.source-card p','.source-card h3','.manual','.list-note','footer','.button.primary','#theme-toggle','.switch button','.note'].map(sel=>{
                     let el=document.querySelector(sel),s=getComputedStyle(el),bg=s.backgroundColor, parent=el;
                     while(rgb(bg)[3]===0 && parent.parentElement){parent=parent.parentElement;bg=getComputedStyle(parent).backgroundColor}
                     const a=lum(rgb(s.color)),b=lum(rgb(bg));return {selector:sel,ratio:(Math.max(a,b)+.05)/(Math.min(a,b)+.05)}

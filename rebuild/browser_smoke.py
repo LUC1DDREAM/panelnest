@@ -41,6 +41,16 @@ with sync_playwright() as p:
             if width in [1440,390] and lang in ['en','de']:
                 page.screenshot(path=str(out/f'{urlparse(base).hostname}-{lang}-{width}.png'),full_page=True)
     page.goto(base+'en/')
+    for key in ['multi', 'en', 'all']:
+        page.locator(f'[data-filter="{key}"]').click()
+        visible = page.locator('.source-card:visible')
+        expected = page.locator('.source-card' if key=='all' else f'.source-card[data-langs~="{key}"]').count()
+        assert visible.count()==expected==int(page.locator('#count').inner_text())
+    page.locator('a.card').first.click()
+    assert page.locator('dialog').is_visible()
+    assert page.locator('#modalHeading').inner_text()=='Asura Scans'
+    page.keyboard.press('Escape')
+    assert not page.locator('dialog').is_visible()
     page.locator('#copy-url').click()
     from playwright.sync_api import expect
     expect(page.locator('#copy-status')).to_have_text('List URL copied.')
