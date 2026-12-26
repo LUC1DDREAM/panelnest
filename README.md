@@ -17,7 +17,7 @@ All six sources are published in the root catalog. **Already installed? In Aidok
 | nhentai [PN] | `multi.luc1d-nhentai` | 29 |
 | WEBTOON [PN] | `multi.luc1d-webtoon` | 24 |
 | IMHentai [PN] | `multi.luc1d-imhentai` | 34 |
-| HentaiFox [PN] | `multi.luc1d-hentaifox` | 41 |
+| HentaiFox [PN] | `multi.luc1d-hentaifox` | 42 |
 
 ## Verification and approval
 
@@ -58,4 +58,4 @@ If Asura requests verification, open its source settings and tap **Resolve Cloud
 
 Asura v27 loads series details through the public API. Free chapters still use the guest reader. Only errors and fallback requests produce [Asura27] diagnostics.
 
-HentaiFox v41 candidate: reader manifest parsing accepts valid script variants; an explicitly advertised same-gallery reader link provides a lazy page-resolution fallback. The prior 45 tests and seven new fixtures pass; live rendering remains unverified.
+HentaiFox v42 supports the site's new image servers for covers, direct page lists and individual reader links. Existing image servers remain supported.

@@ -633,9 +633,16 @@ fn image_host(url: &str) -> Result<&str> {
 		.strip_prefix("https://")
 		.and_then(|value| value.split_once('/').map(|(host, _)| host))
 		.ok_or(error!("Invalid image URL"))?;
+	// Covers, manifests and reader images now share i[digits].hentaifoxcd.com.
+	// Keep the site and account request domains unchanged.
+	let image_server = host.strip_suffix(".hentaifoxcd.com")
+		.and_then(|label| label.strip_prefix('i'))
+		.is_some_and(|suffix| suffix.len() <= 62 && suffix.bytes().all(|b| b.is_ascii_digit()));
 	ensure!(
-		host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-			&& (host == domain || host.ends_with(&format!(".{domain}"))),
+		host.split('.').all(|label| !label.is_empty() && label.len() <= 63
+			&& !label.starts_with('-') && !label.ends_with('-')
+			&& label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'))
+			&& (image_server || host == domain || host.ends_with(&format!(".{domain}"))),
 		"Unexpected image host"
 	);
 	Ok(host)

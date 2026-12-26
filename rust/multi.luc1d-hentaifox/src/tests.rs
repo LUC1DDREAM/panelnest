@@ -798,7 +798,7 @@ fn manifest_preserves_identity_and_matches_discovery() {
 		serde_json::from_str(include_str!("../res/source.json")).unwrap();
 	assert_eq!(manifest["info"]["contentRating"], 2);
 	assert_eq!(manifest["info"]["languages"][0], "multi");
-	assert_eq!(manifest["info"]["version"], 41);
+	assert_eq!(manifest["info"]["version"], 42);
 	assert_eq!(manifest["config"]["supportsAuthorSearch"], true);
 	assert_eq!(manifest["config"]["supportsArtistSearch"], true);
 	assert!(
@@ -1171,6 +1171,51 @@ fn reader_image_uses_advertised_asset_and_rejects_untrusted_or_thumbnail_only() 
 		r#"<img id="gimg" src="https://evil.example@hentaifox.com/1.jpg">"#,
 	] {
 		assert!(reader_image(&Html::parse_with_url(markup, BASE_URL).unwrap()).is_err());
+	}
+}
+
+#[aidoku_test]
+fn cdn_manifest_uses_direct_urls_for_all_59_pages() {
+	let mut entries = Vec::new();
+	for n in 1..=59 {
+		let ext = if n == 56 { "p" } else { "w" };
+		entries.push(format!(r#""{n}":"{ext},100,200""#));
+	}
+	let html = format!(r#"<input id="load_id" value="81"><input id="load_dir" value="005">
+		<input id="load_pages" value="59"><a href="/g/42/1/">Reader</a>
+		<div class="cover"><img data-src="https://i3.hentaifoxcd.com/005/81/cover.jpg"></div>
+		<script>var g_th = $.parseJSON('{{{}}}');</script>"#, entries.join(","));
+	let doc = Html::parse_with_url(html, BASE_URL).unwrap();
+	let pages = parse_pages(&doc, "42").unwrap();
+	assert_eq!(pages.len(), 59);
+	let source = GallerySource::default();
+	for (i, page) in pages.into_iter().enumerate() {
+		let PageContent::Url(url, context) = page.content else { panic!() };
+		let ext = if i == 55 { "png" } else { "webp" };
+		assert_eq!(url, format!("https://i3.hentaifoxcd.com/005/81/{}.{ext}", i + 1));
+		assert!(source.get_image_request(url, context).is_ok());
+	}
+}
+
+#[aidoku_test]
+fn cdn_supports_covers_and_lazy_reader_images() {
+	for server in ["i", "i2", "i3"] {
+		let base = format!("https://{server}.hentaifoxcd.com/005/81");
+		assert!(GallerySource::default().get_image_request(format!("{base}/cover.jpg"), None).is_ok());
+		let html = format!(r#"<img id="gimg" data-src="{base}/1.webp" src="/placeholder.png">"#);
+		assert_eq!(reader_image(&Html::parse_with_url(html, BASE_URL).unwrap()).unwrap(), format!("{base}/1.webp"));
+	}
+}
+
+#[aidoku_test]
+fn cdn_rejects_other_hosts_and_malformed_authorities() {
+	for url in [
+		"https://i3.hentaifoxcd.com.example.org/a", "https://evil.hentaifoxcd.com/a",
+		"https://evil.i3.hentaifoxcd.com/a", "https://i3.hentaifoxcd.com@evil.example/a",
+		"https://evil.example@i3.hentaifoxcd.com/a", "https://i3.hentaifoxcd.com:123/a",
+		"http://i3.hentaifoxcd.com/a", "https://i3..hentaifox.com/a",
+	] {
+		assert!(image_host(url).is_err());
 	}
 }
 
